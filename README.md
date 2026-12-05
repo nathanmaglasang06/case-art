@@ -13,13 +13,24 @@ Needs Python 3, PyQt6 and Pillow.
 1. **Home screen**: open a recent project, or start a new one.
 2. **Case**: jewel case or slim case.
 3. **Insert style**: single front insert, 4-page booklet, or a 3- or 4-panel accordion foldout.
-4. **Options**: back tray card with spines (jewel only), and whether to design the inside pages.
+4. **Options**: back tray card with spines (jewel only), the tray card's inside (shows through a clear tray), and whether to design the inside pages.
 5. **Editor**: each printed piece gets its own tab. File → New takes you back to the home screen.
 
 ## Editor
 
-- **Layers**: images, text and rectangles/ellipses, which you can move, resize, rotate and fade, with undo/redo. Images keep their original pixels inside the project file, and brightness, contrast, saturation, black & white and mirroring don't change them.
-- **Guides**: black/white = trim (cut line), red dashed = bleed (art should reach it), blue dotted = safe area (keep text inside), pink dashed = fold. Things snap to all of these; hold Alt to stop snapping.
+- **Layers**: images, text, rectangles/ellipses and paint layers, with undo/redo.
+- **Transform box**: drag to move, with snapping to edges, folds and guides (Alt turns snapping off).
+  - 8 handles resize the layer. Image corners keep their proportions; Shift frees them, and Alt resizes from the centre.
+  - The circle above the box rotates it; Shift snaps to 15° steps.
+  - Arrow keys nudge 0.5 mm (Shift: 5 mm).
+- **Navigation**: scroll to zoom; drag with the middle mouse button or Space to pan.
+- **Image tools**: crop (double-click the image or press C; Esc finishes), mirror/flip, brightness, contrast, saturation, hue, blur, sharpen, black & white, sepia and invert. None of these change the original image file, and you can reset them.
+- **Brushes**: Brush (B) and Eraser (E) paint on paint layers.
+  - Settings: size, hardness (soft airbrush up to hard edge), opacity and colour.
+  - Alt-click picks a colour; `[` and `]` change the size.
+  - If no paint layer is selected, painting creates one. The eraser only affects paint layers.
+  - Strokes are saved as vector paths, so they stay sharp when printed.
+- **Guides**: black/white = trim (cut line), red dashed = bleed (art should reach it), blue dotted = safe area (keep text inside), pink dashed = fold.
 - **Export**: a vector PDF on A4 at 100% scale, with crop marks and fold marks, and several pieces per sheet where they fit. Pieces wider than A4 (accordions) are split at a fold. The left part gets a 7 mm glue tab, and you glue the next part over it. Also 300 DPI PNGs and a printer test page with rulers.
 - **Preflight**: warns about low-DPI images and text outside the safe area before export.
 
@@ -33,7 +44,7 @@ All insert panels are 120 × 120 mm. The jewel tray card is 151 × 118 mm (6.5 m
 | `{jewel,slim}-booklet`, `-booklet-inside` | 240 × 120 |
 | `{jewel,slim}-accordion3`, `-accordion3-inside` | 360 × 120 |
 | `{jewel,slim}-accordion4`, `-accordion4-inside` | 480 × 120 |
-| `jewel-tray` | 151 × 118 |
+| `jewel-tray`, `jewel-tray-inside` | 151 × 118 |
 
 Measure your own cases. To change a size, put a JSON file in `~/.config/case-art/templates/` with the same `id`, for example:
 

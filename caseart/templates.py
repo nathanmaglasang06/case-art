@@ -114,6 +114,13 @@ def builtin_templates():
         [Panel("Spine", 0, 6.5, True), Panel("Back", 6.5, 138), Panel("Spine", 144.5, 6.5, True)],
         "Sits under the disc tray; the spines fold at the dashed lines. Some cases want "
         "150 x 117.5 mm, so measure yours."))
+    out.append(Template(
+        "jewel-tray-inside", "Jewel - tray card inside", "jewel", 151, 118,
+        [Panel("Spine (hidden)", 0, 6.5, True), Panel("Inside (seen through a clear tray)", 6.5, 138),
+         Panel("Spine (hidden)", 144.5, 6.5, True)],
+        "The side of the tray card that faces the disc. It shows through a clear tray "
+        "when the disc is out. Print it on the back of the tray card sheet; the spine "
+        "strips fold away and aren't seen."))
     return out
 
 
@@ -127,7 +134,7 @@ def load_templates():
     return out
 
 
-def pieces_for(case, style, tray=True, inside=True):
+def pieces_for(case, style, tray=True, inside=True, tray_inside=True):
     """Template ids a new project gets for the choices on the home screen."""
     ids = {"single": [f"{case}-front"],
            "booklet": [f"{case}-booklet"] + ([f"{case}-booklet-inside"] if inside else []),
@@ -136,4 +143,6 @@ def pieces_for(case, style, tray=True, inside=True):
         ids = [f"{case}-{style}"] + ([f"{case}-{style}-inside"] if inside else [])
     if case == "jewel" and tray:
         ids.append("jewel-tray")
+        if tray_inside:
+            ids.append("jewel-tray-inside")
     return ids

@@ -192,9 +192,12 @@ class HomePage(QWidget):
         right.addWidget(heading("3.  Options"))
         self.tray = QCheckBox("Back tray card with spines")
         self.tray.setChecked(True)
+        self.tray_inside = QCheckBox("Tray card inside too (shows through a clear tray)")
+        self.tray_inside.setChecked(True)
+        self.tray_inside.setStyleSheet("margin-left: 22px;")
         self.inside = QCheckBox("Design the inside pages too")
         self.inside.setChecked(True)
-        for c in (self.tray, self.inside):
+        for c in (self.tray, self.tray_inside, self.inside):
             c.toggled.connect(self.update_summary)
             right.addWidget(c)
 
@@ -244,13 +247,16 @@ class HomePage(QWidget):
 
     def chosen(self):
         case, style = self.choice()
-        return pieces_for(case, style, self.tray.isChecked(), self.inside.isChecked())
+        return pieces_for(case, style, self.tray.isChecked(), self.inside.isChecked(),
+                          self.tray_inside.isChecked())
 
     def update_summary(self, *_):
         case, style = self.choice()
         self.case_desc.setText(CASES[case][1])
         self.style_desc.setText(STYLES[style][1])
         self.tray.setVisible(case == "jewel")
+        self.tray_inside.setVisible(case == "jewel")
+        self.tray_inside.setEnabled(self.tray.isChecked())
         self.inside.setVisible(style != "single")
         rows = []
         for tid in self.chosen():

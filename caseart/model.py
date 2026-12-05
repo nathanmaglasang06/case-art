@@ -3,16 +3,20 @@
 All coordinates are millimetres. A piece's origin is the top-left corner of its trim box;
 bleed extends into negative coordinates and past width/height.
 """
+import copy
 import hashlib
 import io
 import json
+import math
 import uuid
 import zipfile
 from pathlib import Path
 
-from PIL import Image, ImageEnhance, ImageOps
-from PyQt6.QtCore import QRectF, Qt
-from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QImage, QPainter, QPen, QTransform
+from PIL import Image, ImageEnhance, ImageFilter, ImageOps
+from PyQt6.QtCore import QPointF, QRectF, Qt
+from PyQt6.QtGui import (
+    QBrush, QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPen, QRadialGradient,
+    QTransform)
 
 from .templates import Template
 
@@ -63,29 +67,53 @@ class Assets:
             self._base[k] = im
         return self._base[k]
 
-    def image(self, key, adjust=(1.0, 1.0, 1.0, False), preview=False):
+    def image(self, key, adjust=None, preview=False):
+        adjust = adjust or NEUTRAL
         k = (key, adjust, preview)
         q = self._out.get(k)
         if q is None:
             im = self.base(key, preview)
-            brightness, contrast, saturation, gray = adjust
-            if adjust != (1.0, 1.0, 1.0, False):
-                alpha, rgb = im.getchannel("A"), im.convert("RGB")
-                if gray:
-                    rgb = ImageOps.grayscale(rgb).convert("RGB")
-                if saturation != 1:
-                    rgb = ImageEnhance.Color(rgb).enhance(saturation)
-                if brightness != 1:
-                    rgb = ImageEnhance.Brightness(rgb).enhance(brightness)
-                if contrast != 1:
-                    rgb = ImageEnhance.Contrast(rgb).enhance(contrast)
-                rgb.putalpha(alpha)
-                im = rgb
+            if adjust != NEUTRAL:
+                im = process(im, adjust)
             q = pil_to_qimage(im)
             if len(self._out) > 60:
                 self._out.clear()
             self._out[k] = q
         return q
+
+
+# brightness, contrast, saturation, hue (deg), gray, sepia, invert, blur (fraction of width), sharpen
+NEUTRAL = (1.0, 1.0, 1.0, 0.0, False, False, False, 0.0, 0.0)
+
+
+def process(im, adjust):
+    brightness, contrast, saturation, hue, gray, sepia, invert, blur, sharpen = adjust
+    alpha, rgb = im.getchannel("A"), im.convert("RGB")
+    if gray or sepia:
+        g = ImageOps.grayscale(rgb)
+        rgb = (ImageOps.colorize(g, "#1e130a", "#fff6e6", mid="#a27c55") if sepia
+               else g.convert("RGB"))
+    if hue:
+        h, sat, v = rgb.convert("HSV").split()
+        shift = round(hue / 360 * 256)
+        h = h.point(lambda x: (x + shift) % 256)
+        rgb = Image.merge("HSV", (h, sat, v)).convert("RGB")
+    if saturation != 1:
+        rgb = ImageEnhance.Color(rgb).enhance(saturation)
+    if brightness != 1:
+        rgb = ImageEnhance.Brightness(rgb).enhance(brightness)
+    if contrast != 1:
+        rgb = ImageEnhance.Contrast(rgb).enhance(contrast)
+    if invert:
+        rgb = ImageOps.invert(rgb)
+    if blur > 0:
+        radius = blur * rgb.width            # scales with the image, so previews match prints
+        if radius >= 0.3:
+            rgb = rgb.filter(ImageFilter.GaussianBlur(radius))
+    if sharpen > 0:
+        rgb = rgb.filter(ImageFilter.UnsharpMask(max(1.0, rgb.width / 600), round(sharpen * 120), 2))
+    rgb.putalpha(alpha)
+    return rgb
 
 
 # ---------------------------------------------------------------- layers
@@ -99,7 +127,7 @@ class Layer:
     def __init__(self, **kw):
         self.id = uuid.uuid4().hex[:8]
         for k, v in {**Layer.COMMON, **self.DEFAULTS, **kw}.items():
-            setattr(self, k, v)
+            setattr(self, k, copy.deepcopy(v))
 
     def fields(self):
         return list(dict.fromkeys(["id", *Layer.COMMON, *self.DEFAULTS]))
@@ -133,25 +161,63 @@ class Layer:
 
 
 class ImageLayer(Layer):
+    """A picture. crop_* are fractions of the source image trimmed off each side;
+    w/h is the size of the part that is left."""
     kind = "image"
     DEFAULTS = dict(name="Image", asset="", brightness=1.0, contrast=1.0, saturation=1.0,
-                    grayscale=False, flip=False)
+                    hue=0.0, grayscale=False, sepia=False, invert=False, blur=0.0, sharpen=0.0,
+                    flip=False, flip_v=False, crop_l=0.0, crop_t=0.0, crop_r=0.0, crop_b=0.0)
+    ADJUST_FIELDS = ("brightness", "contrast", "saturation", "hue", "grayscale", "sepia",
+                     "invert", "blur", "sharpen")
+
+    def visible_frac(self):
+        return 1 - self.crop_l - self.crop_r, 1 - self.crop_t - self.crop_b
+
+    def full_size(self):
+        fw, fh = self.visible_frac()
+        return self.w / fw, self.h / fh
+
+    def visible_px(self, assets):
+        px_w, px_h = assets.size(self.asset)
+        fw, fh = self.visible_frac()
+        return px_w * fw, px_h * fh
 
     def adjust(self):
+        blur = round(self.blur / self.full_size()[0], 5) if self.blur > 0 else 0.0
         return (float(self.brightness), float(self.contrast), float(self.saturation),
-                bool(self.grayscale))
+                float(self.hue), bool(self.grayscale), bool(self.sepia), bool(self.invert),
+                blur, float(self.sharpen))
 
     def dpi(self, assets):
-        px_w, px_h = assets.size(self.asset)
-        return min(px_w / (self.w / 25.4), px_h / (self.h / 25.4))
+        vw, vh = self.visible_px(assets)
+        return min(vw / (self.w / 25.4), vh / (self.h / 25.4))
 
-    def paint(self, p, assets, preview):
+    def ghost_rect(self):
+        """The whole uncropped image, in local coordinates (what crop mode shows faded)."""
+        fw, fh = self.full_size()
+        x = -(self.crop_r if self.flip else self.crop_l) * fw
+        y = -(self.crop_b if self.flip_v else self.crop_t) * fh
+        return QRectF(x, y, fw, fh)
+
+    def paint(self, p, assets, preview, ghost=False):
         img = assets.image(self.asset, self.adjust(), preview)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         if self.flip:
             p.translate(self.w, 0)
             p.scale(-1, 1)
-        p.drawImage(QRectF(0, 0, self.w, self.h), img)
+        if self.flip_v:
+            p.translate(0, self.h)
+            p.scale(1, -1)
+        iw, ih = img.width(), img.height()
+        fw, fh = self.visible_frac()
+        if ghost:
+            full_w, full_h = self.full_size()
+            p.save()
+            p.setOpacity(p.opacity() * 0.3)
+            p.drawImage(QRectF(-self.crop_l * full_w, -self.crop_t * full_h, full_w, full_h), img)
+            p.restore()
+        p.drawImage(QRectF(0, 0, self.w, self.h), img,
+                    QRectF(self.crop_l * iw, self.crop_t * ih, fw * iw, fh * ih))
 
 
 class TextLayer(Layer):
@@ -217,7 +283,109 @@ class RectLayer(Layer):
             p.drawRect(r)
 
 
-KINDS = {c.kind: c for c in (ImageLayer, TextLayer, RectLayer)}
+def _stamps(pts, spacing):
+    out = [QPointF(*pts[0])]
+    carry = 0.0
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+        seg = math.hypot(x1 - x0, y1 - y0)
+        if seg == 0:
+            continue
+        t = spacing - carry
+        while t <= seg:
+            out.append(QPointF(x0 + (x1 - x0) * t / seg, y0 + (y1 - y0) * t / seg))
+            t += spacing
+        carry = seg - (t - spacing)
+    return out
+
+
+def draw_stroke(p, s):
+    """One brush stroke: {"p": [[x, y]...], "c": colour, "w": width, "h": hardness 0-1,
+    "o": opacity 0-1, "e": eraser}."""
+    pts, width = s["p"], s["w"]
+    hard, op, erase = s.get("h", 1.0), s.get("o", 1.0), s.get("e", False)
+    p.save()
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    if erase:
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationOut)
+    color = QColor("black") if erase else QColor(s["c"])
+    if hard >= 0.95:
+        color.setAlphaF(op)
+        p.setPen(QPen(color, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                      Qt.PenJoinStyle.RoundJoin))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        path = QPainterPath(QPointF(*pts[0]))
+        if len(pts) == 1:
+            path.lineTo(pts[0][0] + 0.001, pts[0][1])
+        for x, y in pts[1:]:
+            path.lineTo(x, y)
+        p.drawPath(path)
+    else:
+        # Soft brush: overlapping radial stamps build up like an airbrush.
+        r = width / 2
+        solid, clear = QColor(color), QColor(color)
+        solid.setAlphaF(max(0.02, op * 0.3))
+        clear.setAlphaF(0)
+        p.setPen(Qt.PenStyle.NoPen)
+        for c in _stamps(pts, max(width * 0.12, 0.05)):
+            g = QRadialGradient(c, r)
+            g.setColorAt(0, solid)
+            g.setColorAt(max(0.0, min(hard, 0.94)), solid)
+            g.setColorAt(1, clear)
+            p.setBrush(g)
+            p.drawEllipse(c, r, r)
+    p.restore()
+
+
+class DrawLayer(Layer):
+    """Freehand brush strokes. Strokes are stored in the layer's original size (base_w x
+    base_h) and stretch with it when the layer is resized."""
+    kind = "paint"
+    DEFAULTS = dict(name="Paint", base_w=0.0, base_h=0.0, strokes=[])
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.base_w = self.base_w or self.w
+        self.base_h = self.base_h or self.h
+        self._cache = {}
+
+    def paint(self, p, assets, preview):
+        if not self.strokes:
+            return
+        p.setClipRect(QRectF(0, 0, self.w, self.h), Qt.ClipOperation.IntersectClip)
+        if not any(s.get("e") for s in self.strokes):
+            p.scale(self.w / self.base_w, self.h / self.base_h)      # pure vector, crisp at any size
+            for s in self.strokes:
+                draw_stroke(p, s)
+            return
+        p.drawImage(QRectF(0, 0, self.w, self.h), self._raster(8 if preview else 12))
+
+    def _raster(self, k):
+        """Erasing needs a transparent canvas: render to an image (k px per mm), reusing the
+        finished strokes so only the newest one is redrawn while painting."""
+        k = min(k, math.sqrt(30e6 / (self.w * self.h)))
+        W, H = max(1, round(self.w * k)), max(1, round(self.h * k))
+        n = len(self.strokes)
+        done, base = self._cache.get((W, H), (0, None))
+        if base is None or done > n - 1:
+            done, base = 0, QImage(W, H, QImage.Format.Format_ARGB32_Premultiplied)
+            base.fill(Qt.GlobalColor.transparent)
+        if done < n - 1:
+            self._draw_onto(base, self.strokes[done:n - 1])
+            done = n - 1
+        self._cache[(W, H)] = (done, base)
+        out = base.copy()
+        self._draw_onto(out, self.strokes[n - 1:])
+        return out
+
+    def _draw_onto(self, img, strokes):
+        p = QPainter(img)
+        p.scale(img.width() / self.base_w, img.height() / self.base_h)
+        for s in strokes:
+            draw_stroke(p, s)
+        p.end()
+
+
+KINDS = {c.kind: c for c in (ImageLayer, TextLayer, RectLayer, DrawLayer)}
 
 
 # ---------------------------------------------------------------- project

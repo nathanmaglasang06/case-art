@@ -6,9 +6,9 @@ from PyQt6.QtWidgets import (
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton,
     QScrollArea, QToolButton, QVBoxLayout, QWidget)
 
-from .model import ImageLayer, RectLayer, TextLayer
+from .model import DrawLayer, ImageLayer, RectLayer, TextLayer
 
-ICONS = {"image": "▣", "text": "T", "rect": "■"}
+ICONS = {"image": "▣", "text": "T", "rect": "■", "paint": "✎"}
 
 
 class LayersPanel(QWidget):
@@ -181,6 +181,8 @@ class PropertiesPanel(QScrollArea):
             outer.addWidget(self._image_box(L))
         elif isinstance(L, RectLayer):
             outer.addWidget(self._rect_box(L))
+        elif isinstance(L, DrawLayer):
+            outer.addWidget(self._paint_box(L))
         outer.addWidget(self._align_box(L))
         outer.addStretch()
         self.setWidget(w)
@@ -236,22 +238,77 @@ class PropertiesPanel(QScrollArea):
         return box
 
     def _image_box(self, L):
-        box = QGroupBox("Image")
-        f = QFormLayout(box)
-        px_w, px_h = self.win.project.assets.size(L.asset)
-        dpi = L.dpi(self.win.project.assets)
+        box = QWidget()
+        v = QVBoxLayout(box)
+        v.setContentsMargins(0, 0, 0, 0)
+        assets = self.win.project.assets
+
+        info = QGroupBox("Image")
+        f = QFormLayout(info)
+        vw, vh = L.visible_px(assets)
+        dpi = L.dpi(assets)
         colour = "#2e7d32" if dpi >= 300 else "#b26a00" if dpi >= 200 else "#c62828"
-        f.addRow("Pixels", QLabel(f"{px_w} × {px_h}"))
+        f.addRow("Pixels used", QLabel(f"{vw:.0f} × {vh:.0f}"))
         f.addRow("Print DPI", QLabel(f"<span style='color:{colour}'><b>{dpi:.0f}</b></span>"
                                      "  (300 ideal)"))
-        for attr, label in (("brightness", "Brightness"), ("contrast", "Contrast"),
-                            ("saturation", "Saturation")):
-            f.addRow(label, dspin(getattr(L, attr), 0, 3, 0.05, 2, "",
-                                  lambda v, a=attr: self._set(**{a: v})))
-        for attr, label in (("grayscale", "Black & white"), ("flip", "Mirror")):
+        v.addWidget(info)
+
+        crop = QGroupBox("Crop and flip")
+        g = QVBoxLayout(crop)
+        row = QHBoxLayout()
+        item = self.win.scene().item_for(L)
+        cb = QPushButton("Crop (C)")
+        cb.setCheckable(True)
+        cb.setChecked(bool(item and item.cropping))
+        cb.setToolTip("Drag the handles to trim the picture. Double-click the image also toggles it.")
+        cb.toggled.connect(lambda on: self.win.set_crop_mode(L, on))
+        row.addWidget(cb)
+        reset = QPushButton("Reset crop")
+        reset.clicked.connect(lambda: self.win.reset_crop(L))
+        row.addWidget(reset)
+        g.addLayout(row)
+        row = QHBoxLayout()
+        for attr, label in (("flip", "Mirror ↔"), ("flip_v", "Flip ↕")):
             c = QCheckBox(label, checked=bool(getattr(L, attr)))
-            c.toggled.connect(lambda v, a=attr: self._set(**{a: v}))
-            f.addRow("", c)
+            c.toggled.connect(lambda on, a=attr: self._set(**{a: on}))
+            row.addWidget(c)
+        g.addLayout(row)
+        v.addWidget(crop)
+
+        adj = QGroupBox("Adjust")
+        f = QFormLayout(adj)
+        for attr, label, lo, hi, step, dec, suffix in (
+                ("brightness", "Brightness", 0, 3, 0.05, 2, ""),
+                ("contrast", "Contrast", 0, 3, 0.05, 2, ""),
+                ("saturation", "Saturation", 0, 3, 0.05, 2, ""),
+                ("hue", "Hue shift", -180, 180, 5, 0, "°"),
+                ("blur", "Blur", 0, 20, 0.1, 1, " mm"),
+                ("sharpen", "Sharpen", 0, 3, 0.1, 1, "")):
+            f.addRow(label, dspin(getattr(L, attr), lo, hi, step, dec, suffix,
+                                  lambda val, a=attr: self._set(**{a: val})))
+        row = QHBoxLayout()
+        for attr, label in (("grayscale", "B&W"), ("sepia", "Sepia"), ("invert", "Invert")):
+            c = QCheckBox(label, checked=bool(getattr(L, attr)))
+            c.toggled.connect(lambda on, a=attr: self._set(**{a: on}))
+            row.addWidget(c)
+        f.addRow("Effects", row)
+        reset = QPushButton("Reset adjustments")
+        reset.clicked.connect(lambda: (self._set(**{a: ImageLayer.DEFAULTS[a]
+                                                    for a in ImageLayer.ADJUST_FIELDS}),
+                                       self.refresh_later()))
+        f.addRow(reset)
+        v.addWidget(adj)
+        return box
+
+    def _paint_box(self, L):
+        box = QGroupBox("Paint layer")
+        f = QFormLayout(box)
+        f.addRow("Strokes", QLabel(str(len(L.strokes))))
+        f.addRow(QLabel("Use the Brush (B) and Eraser (E) tools to paint on this layer. "
+                        "Alt-click picks a colour."))
+        clear = QPushButton("Clear all strokes")
+        clear.clicked.connect(lambda: (self._set(strokes=[]), self.refresh_later()))
+        f.addRow(clear)
         return box
 
     def _rect_box(self, L):

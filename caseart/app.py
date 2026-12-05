@@ -3,15 +3,15 @@ import sys
 from pathlib import Path
 
 from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, Qt, QTimer, QUrl
-from PyQt6.QtGui import QAction, QColor, QDesktopServices, QKeySequence
+from PyQt6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QKeySequence
 from PyQt6.QtWidgets import (
     QApplication, QFileDialog, QInputDialog, QMainWindow, QMessageBox, QSplitter, QTabWidget,
-    QStackedWidget, QToolBar)
+    QLabel, QStackedWidget, QToolBar)
 
 from .canvas import PieceScene, PieceView
 from .export import export_pdf, export_png, export_test_page, preflight
-from .model import ImageLayer, Piece, Project, RectLayer, TextLayer
-from .panels import LayersPanel, PropertiesPanel
+from .model import DrawLayer, ImageLayer, Piece, Project, RectLayer, TextLayer
+from .panels import ColorButton, LayersPanel, PropertiesPanel, dspin
 from .home import HomePage, add_recent
 from .templates import load_templates
 
@@ -26,6 +26,9 @@ class MainWindow(QMainWindow):
         self.align_panel = 0
         self.history, self.hidx, self.last_key = [], 0, None
         self.project, self.path = None, None
+        self.tool = "select"
+        self.brush = {"size": 4.0, "hardness": 1.0, "opacity": 1.0, "color": "#000000"}
+        self._stroke = None
         self.resize(1400, 880)
 
         self.tabs = QTabWidget()
@@ -114,6 +117,47 @@ class MainWindow(QMainWindow):
         self.act(m, "Spine text", self.insert_spine_text, None, tb)
         self.act(m, "Rectangle", self.insert_rect, "Ctrl+R", tb)
         self.act(m, "Background colour", self.insert_background, None, tb)
+        self.act(m, "Paint layer", self.insert_paint_layer)
+
+        m = mb.addMenu("&Tools")
+        self.editor_menus.append(m)
+        self.tools_bar = QToolBar("Tools")
+        self.tools_bar.setMovable(False)
+        self.tools_bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        self.addToolBar(Qt.ToolBarArea.LeftToolBarArea, self.tools_bar)
+        group = QActionGroup(self)
+        self.tool_actions = {}
+        for key, text, sc in (("select", "Move", "V"), ("brush", "Brush", "B"),
+                              ("eraser", "Eraser", "E")):
+            a = self.act(m, f"{text}  ({sc})", lambda _=False, k=key: self.set_tool(k), sc)
+            a.setIconText(f"{text}\n{sc}")
+            a.setCheckable(True)
+            group.addAction(a)
+            self.tools_bar.addAction(a)
+            self.tool_actions[key] = a
+        self.tool_actions["select"].setChecked(True)
+        m.addSeparator()
+        crop = self.act(m, "Crop selected image  (C)", self.toggle_crop, "C")
+        crop.setIconText("Crop\nC")
+        self.tools_bar.addSeparator()
+        self.tools_bar.addAction(crop)
+        self.act(m, "Finish crop", lambda: self.set_crop_mode(None, False), "Esc")
+        m.addSeparator()
+        self.act(m, "Smaller brush", lambda: self.brush_size.setValue(self.brush_size.value() / 1.25), "[")
+        self.act(m, "Bigger brush", lambda: self.brush_size.setValue(self.brush_size.value() * 1.25), "]")
+
+        bb = self.brush_bar = QToolBar("Brush")
+        bb.setMovable(False)
+        self.addToolBarBreak()
+        self.addToolBar(bb)
+        bb.addWidget(QLabel("  Brush  "))
+        self.brush_size = dspin(4.0, 0.2, 80, 0.5, 1, " mm", lambda v: self.set_brush(size=v))
+        self.brush_hard = dspin(100, 0, 100, 5, 0, " % hard", lambda v: self.set_brush(hardness=v / 100))
+        self.brush_op = dspin(100, 1, 100, 5, 0, " % opacity", lambda v: self.set_brush(opacity=v / 100))
+        self.brush_color = ColorButton("#000000", lambda c: self.set_brush(color=c))
+        for wdg in (self.brush_size, self.brush_hard, self.brush_op, self.brush_color):
+            bb.addWidget(wdg)
+        bb.addWidget(QLabel("   Alt-click picks a colour · [ ] change size · middle-drag pans"))
 
         m = mb.addMenu("&Pieces")
         self.editor_menus.append(m)
@@ -145,6 +189,8 @@ class MainWindow(QMainWindow):
 
     def set_editing(self, on):
         self.toolbar.setVisible(on)
+        self.tools_bar.setVisible(on)
+        self.brush_bar.setVisible(on and self.tool != "select")
         for a in self.editor_actions:
             a.setEnabled(on)
         for m in self.editor_menus:
@@ -177,6 +223,13 @@ class MainWindow(QMainWindow):
             view = PieceView(scene)
             view.files_dropped.connect(self.drop_files)
             view.nudged.connect(self.nudge)
+            view.paint_begin.connect(self.paint_begin)
+            view.paint_move.connect(self.paint_move)
+            view.paint_end.connect(self.paint_end)
+            view.color_picked.connect(lambda c: (self.brush_color.set(c.name()),
+                                                 self.set_brush(color=c.name())))
+            scene.status.connect(lambda m: self.statusBar().showMessage(m))
+            view.set_tool(self.tool, self.brush["size"])
             self.tabs.addTab(view, piece.template.name)
         self.tabs.setCurrentIndex(min(index, self.tabs.count() - 1))
         self.tabs.blockSignals(False)
@@ -195,6 +248,7 @@ class MainWindow(QMainWindow):
         return next((l for l in self.current_piece().layers if l.id == lid), None)
 
     def on_tab(self, *_):
+        self.statusBar().clearMessage()
         if self.tabs.count():
             self.refresh_layers()
             self.on_scene_selection()
@@ -348,7 +402,7 @@ class MainWindow(QMainWindow):
         if how == "cover":
             layer.rotation = 0.0
             if isinstance(layer, ImageLayer):
-                px_w, px_h = self.project.assets.size(layer.asset)
+                px_w, px_h = layer.visible_px(self.project.assets)
                 k = max(cover.width() / px_w, cover.height() / px_h)
                 layer.w, layer.h = px_w * k, px_h * k
             else:
@@ -603,12 +657,125 @@ class MainWindow(QMainWindow):
             export_test_page(path)
             QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
+    # ------------------------------------------------------------ tools / painting
+
+    def set_tool(self, tool):
+        self.tool = tool
+        self.tool_actions[tool].setChecked(True)
+        self.brush_bar.setVisible(tool != "select")
+        for i in range(self.tabs.count()):
+            self.tabs.widget(i).set_tool(tool, self.brush["size"])
+        hints = {"select": "Drag to move · handles resize (Shift: free / keep ratio, Alt: from centre) "
+                           "· top circle rotates (Shift: 15°) · double-click an image to crop",
+                 "brush": "Paint on the selected paint layer (a new one is made if none is selected)",
+                 "eraser": "Erase strokes on the selected (or topmost) paint layer"}
+        self.statusBar().showMessage(hints[tool])
+
+    def set_brush(self, **vals):
+        self.brush.update(vals)
+        if "size" in vals:
+            for i in range(self.tabs.count()):
+                v = self.tabs.widget(i)
+                v.brush_size = self.brush["size"]
+
+    def new_paint_layer(self):
+        r = self.current_piece().template.bleed_rect(self.project.bleed)
+        return DrawLayer(x=r.x(), y=r.y(), w=r.width(), h=r.height())
+
+    def insert_paint_layer(self):
+        self.add_layer(self.new_paint_layer())
+        self.set_tool("brush")
+
+    def _base_point(self, layer, item, pos):
+        lp = item.mapFromScene(pos)
+        return [round(lp.x() * layer.base_w / layer.w, 2), round(lp.y() * layer.base_h / layer.h, 2)]
+
+    def paint_begin(self, pos):
+        scene, piece = self.scene(), self.current_piece()
+        sel = scene.selected_layers()
+        target = sel[0] if len(sel) == 1 and isinstance(sel[0], DrawLayer) else None
+        if target is None and self.tool == "eraser":
+            target = next((l for l in reversed(piece.layers)
+                           if isinstance(l, DrawLayer) and l.visible), None)
+            if target is None:
+                self.statusBar().showMessage("Nothing to erase: the eraser works on paint layers.", 4000)
+                return
+        if target is None:
+            target = self.new_paint_layer()
+            piece.layers.append(target)
+            scene.rebuild({target.id})
+        if target.locked or not target.visible:
+            self.statusBar().showMessage(f"“{target.name}” is locked or hidden.", 4000)
+            return
+        item = scene.item_for(target)
+        k = target.base_w / target.w
+        target.strokes.append({"p": [self._base_point(target, item, pos)], "c": self.brush["color"],
+                               "w": round(self.brush["size"] * k, 3),
+                               "h": round(self.brush["hardness"], 2),
+                               "o": round(self.brush["opacity"], 2), "e": self.tool == "eraser"})
+        self._stroke = (target, item)
+        item.update()
+
+    def paint_move(self, pos):
+        if not self._stroke:
+            return
+        layer, item = self._stroke
+        pt = self._base_point(layer, item, pos)
+        pts = layer.strokes[-1]["p"]
+        if abs(pt[0] - pts[-1][0]) + abs(pt[1] - pts[-1][1]) >= 0.12:
+            pts.append(pt)
+            item.update()
+
+    def paint_end(self):
+        if self._stroke:
+            self._stroke = None
+            self.commit()
+
+    # ------------------------------------------------------------ crop
+
+    def selected_image(self):
+        sel = self.scene().selected_layers()
+        return sel[0] if len(sel) == 1 and isinstance(sel[0], ImageLayer) else None
+
+    def toggle_crop(self):
+        layer = self.selected_image()
+        if layer:
+            item = self.scene().item_for(layer)
+            self.set_crop_mode(layer, not item.cropping)
+        else:
+            self.statusBar().showMessage("Select an image to crop it.", 3000)
+
+    def set_crop_mode(self, layer, on):
+        if self.tool != "select":
+            self.set_tool("select")
+        for item in self.scene().items_by_id.values():
+            if layer is None or item.layer is layer:
+                item.set_cropping(on and item.layer is layer)
+        self.statusBar().showMessage("Cropping: drag the dark handles. Press C or Esc to finish."
+                                     if on else "")
+        self.props.refresh_later()
+
+    def reset_crop(self, layer):
+        fw, fh = layer.visible_frac()
+        full_w, full_h = layer.w / fw, layer.h / fh
+        ghost = layer.ghost_rect()
+        c = layer.transform().map(ghost.center())
+        layer.crop_l = layer.crop_t = layer.crop_r = layer.crop_b = 0.0
+        layer.w, layer.h = full_w, full_h
+        layer.x, layer.y = c.x() - full_w / 2, c.y() - full_h / 2
+        self.scene().item_for(layer).sync()
+        self.commit()
+
     def help(self):
         QMessageBox.information(self, "Case Art", (
             "• Drop images on the canvas, or paste them (Ctrl+V).\n"
-            "• Drag to move. Drag the corner square to resize (Shift: free aspect).\n"
+            "• Drag to move. Handles resize: corners keep proportions for images (Shift frees them),\n"
+            "  Alt resizes from the centre. Drag the circle above the box to rotate (Shift: 15° steps).\n"
+            "• Double-click an image (or press C) to crop it; Esc finishes.\n"
+            "• Brush (B) / Eraser (E) paint on paint layers. Alt-click picks a colour, [ ] resize.\n"
+            "• Middle-drag or Space-drag pans; scroll zooms.\n"
             "• Things snap to edges, folds and guides; hold Alt to stop snapping.\n"
-            "• Arrow keys nudge 0.5 mm (Shift: 5 mm). Scroll to zoom, hold Space and drag to pan.\n"
+            "• Arrow keys nudge 0.5 mm (Shift: 5 mm).\n"
             "• 'Cover + bleed' fills a panel edge to edge, including the bleed.\n\n"
             "Guides: black = trim (cut) line, red dashed = bleed (art must reach it),\n"
             "blue dotted = safe area (keep text inside), pink dashed = fold.\n\n"
