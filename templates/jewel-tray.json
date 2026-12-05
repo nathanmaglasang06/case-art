@@ -1,5 +1,0 @@
-{"id": "jewel-tray", "name": "Jewel - back tray card", "case": "jewel", "width": 151, "height": 118,
- "panels": [{"name": "Spine", "x": 0, "w": 6.5, "spine": true},
-            {"name": "Back", "x": 6.5, "w": 138},
-            {"name": "Spine", "x": 144.5, "w": 6.5, "spine": true}],
- "note": "Sits under the disc tray; the spines fold at the dashed lines. Some cases want 150 x 117.5 mm, so measure yours."}

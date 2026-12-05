@@ -1,7 +1,7 @@
 """Print output: true-size A4 PDFs with crop/fold marks, PNGs, a printer test page, preflight."""
 from pathlib import Path
 
-from PyQt6.QtCore import QMarginsF, QPointF, QRectF, Qt
+from PyQt6.QtCore import QMarginsF, QPointF, QRectF
 from PyQt6.QtGui import QColor, QFont, QImage, QPageLayout, QPageSize, QPainter, QPdfWriter, QPen
 
 from .model import ImageLayer, TextLayer, render_piece
@@ -12,6 +12,41 @@ MARK_LEN = 5.0
 GAP = 2 * (MARK_OFF + MARK_LEN) + 1      # between bleed boxes, so marks never overlap art
 MARGIN = MARK_OFF + MARK_LEN + 5         # page edge to bleed box
 MIN_DPI = 200
+
+
+GLUE = 7.0           # glue tab added where a piece is split across sheets
+
+
+class Slice:
+    """Part of a piece (trim x0..x1) that goes on one sheet. Most pieces are one slice;
+    pieces wider than A4 are cut at a fold, with a glue tab on the left part."""
+
+    def __init__(self, piece, x0, x1, bleed):
+        t = piece.template
+        self.piece, self.x0, self.x1 = piece, x0, x1
+        self.first, self.last = x0 <= 0.01, x1 >= t.width - 0.01
+        left = x0 - (bleed if self.first else 0)
+        right = x1 + (bleed if self.last else GLUE)
+        self.box = QRectF(left, -bleed, right - left, t.height + 2 * bleed)
+
+    def size(self):
+        return self.box.width(), self.box.height()
+
+
+def split(project, piece):
+    """Slices of a piece, cutting at folds so each part fits on landscape A4."""
+    t, b = piece.template, project.bleed
+    avail = A4[1] - 2 * MARGIN
+    cuts = t.folds + [t.width]
+    out, x0 = [], 0.0
+    while x0 < t.width - 0.01:
+        fits = [c for c in cuts if c > x0 + 0.01 and Slice(piece, x0, c, b).box.width() <= avail]
+        if not fits or t.height + 2 * b > A4[1] - 2 * MARGIN:
+            raise ValueError(f"{t.name} has a panel too big for A4")
+        x1 = max(fits)
+        out.append(Slice(piece, x0, x1, b))
+        x0 = x1
+    return out
 
 
 def _pack(sizes, page_w, page_h):
@@ -42,48 +77,61 @@ def _pack(sizes, page_w, page_h):
     return out
 
 
-def _fit_page(project, pieces):
-    b = project.bleed
-    sizes = [(p.template.width + 2 * b, p.template.height + 2 * b) for p in pieces]
+def _fit_page(slices):
     for landscape in (False, True):
         pw, ph = (A4[1], A4[0]) if landscape else A4
-        pos = _pack(sizes, pw, ph)
+        pos = _pack([s.size() for s in slices], pw, ph)
         if pos:
-            return landscape, [(piece, x + b, y + b) for piece, (x, y) in zip(pieces, pos)]
+            # (slice, where the piece's trim origin goes on the page)
+            return landscape, [(s, x - s.box.left(), y - s.box.top()) for s, (x, y) in zip(slices, pos)]
     return None
 
 
 def layout(project, pieces):
     """Group pieces onto as few A4 pages as possible, keeping their order.
-    Returns [(landscape, [(piece, trim_x, trim_y)])]."""
+    Returns [(landscape, [(slice, origin_x, origin_y)])]."""
     pages, cur = [], []
-    for piece in pieces:
-        if _fit_page(project, cur + [piece]):
-            cur.append(piece)
+    for sl in (s for piece in pieces for s in split(project, piece)):
+        if _fit_page(cur + [sl]):
+            cur.append(sl)
             continue
-        if not _fit_page(project, [piece]):
-            raise ValueError(f"{piece.template.name} is too big for A4")
-        pages.append(_fit_page(project, cur))
-        cur = [piece]
+        pages.append(_fit_page(cur))
+        cur = [sl]
     if cur:
-        pages.append(_fit_page(project, cur))
+        pages.append(_fit_page(cur))
     return pages
 
 
-def draw_marks(p, template, bleed):
-    t = template
+def draw_marks(p, sl):
+    """Crop marks at the slice's cut lines, fold marks at its folds, and the glue tab."""
+    t, box = sl.piece.template, sl.box
     pen = QPen(QColor("black"), 0.12)
     p.setPen(pen)
-    near, far = bleed + MARK_OFF, bleed + MARK_OFF + MARK_LEN
-    for cx, sx in ((0, -1), (t.width, 1)):
+    left_cut = sl.x0
+    right_cut = sl.x1 if sl.last else sl.x1 + GLUE
+    for cx, edge, sx in ((left_cut, box.left(), -1), (right_cut, box.right(), 1)):
         for cy, sy in ((0, -1), (t.height, 1)):
-            p.drawLine(QPointF(cx + sx * near, cy), QPointF(cx + sx * far, cy))
-            p.drawLine(QPointF(cx, cy + sy * near), QPointF(cx, cy + sy * far))
+            p.drawLine(QPointF(edge + sx * MARK_OFF, cy), QPointF(edge + sx * (MARK_OFF + MARK_LEN), cy))
+            y0 = box.top() if sy < 0 else box.bottom()
+            p.drawLine(QPointF(cx, y0 + sy * MARK_OFF), QPointF(cx, y0 + sy * (MARK_OFF + MARK_LEN)))
     pen.setDashPattern([4, 3])       # in pen widths
     p.setPen(pen)
     for fx in t.folds:
-        p.drawLine(QPointF(fx, -near), QPointF(fx, -far))
-        p.drawLine(QPointF(fx, t.height + near), QPointF(fx, t.height + far))
+        if sl.x0 + 0.01 < fx <= sl.x1 + 0.01:
+            p.drawLine(QPointF(fx, box.top() - MARK_OFF), QPointF(fx, box.top() - MARK_OFF - MARK_LEN))
+            p.drawLine(QPointF(fx, box.bottom() + MARK_OFF),
+                       QPointF(fx, box.bottom() + MARK_OFF + MARK_LEN))
+    if not sl.last:
+        # The tab is hidden under the next part once glued, so it can be labelled.
+        tab = QRectF(sl.x1, 0, GLUE, t.height)
+        p.fillRect(tab, QColor(255, 255, 255, 170))
+        p.setPen(pen)
+        p.drawLine(tab.topLeft(), tab.bottomLeft())
+        p.save()
+        p.translate(tab.center().x() + 1, tab.center().y() + 22)
+        p.rotate(-90)
+        _small_text(p, 0, 0, "GLUE NEXT PART HERE", 2.6, "#333333")
+        p.restore()
 
 
 def _small_text(p, x, y, text, size_mm=2.2, color="#555555"):
@@ -131,12 +179,12 @@ def export_pdf(project, path, pieces=None, marks=True):
                 _set_orientation(w, landscape)
                 w.newPage()
             _mm(p, w)
-            for piece, x, y in items:
+            for sl, x, y in items:
                 p.save()
                 p.translate(x, y)
-                render_piece(p, project, piece)
+                render_piece(p, project, sl.piece, clip=sl.box)
                 if marks:
-                    draw_marks(p, piece.template, project.bleed)
+                    draw_marks(p, sl)
                 p.restore()
             pw = A4[1] if landscape else A4[0]
             ph = A4[0] if landscape else A4[1]

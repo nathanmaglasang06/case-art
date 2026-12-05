@@ -6,13 +6,14 @@ from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, Qt, QTimer, QU
 from PyQt6.QtGui import QAction, QColor, QDesktopServices, QKeySequence
 from PyQt6.QtWidgets import (
     QApplication, QFileDialog, QInputDialog, QMainWindow, QMessageBox, QSplitter, QTabWidget,
-    QToolBar)
+    QStackedWidget, QToolBar)
 
 from .canvas import PieceScene, PieceView
 from .export import export_pdf, export_png, export_test_page, preflight
 from .model import ImageLayer, Piece, Project, RectLayer, TextLayer
 from .panels import LayersPanel, PropertiesPanel
-from .templates import PRESETS, load_templates
+from .home import HomePage, add_recent
+from .templates import load_templates
 
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.webp *.tif *.tiff *.bmp *.gif)"
 PROJECT_FILTER = "Case Art project (*.caseart)"
@@ -24,6 +25,7 @@ class MainWindow(QMainWindow):
         self.templates = load_templates()
         self.align_panel = 0
         self.history, self.hidx, self.last_key = [], 0, None
+        self.project, self.path = None, None
         self.resize(1400, 880)
 
         self.tabs = QTabWidget()
@@ -45,13 +47,19 @@ class MainWindow(QMainWindow):
         main.addWidget(side)
         main.setStretchFactor(0, 1)
         main.setSizes([1060, 340])
-        self.setCentralWidget(main)
+        self.home = HomePage(self.templates)
+        self.home.create.connect(self.create_project)
+        self.home.open_file.connect(lambda p: self.open_path(p) if p else self.open_project())
+        self.home.back.connect(self.show_editor)
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self.home)
+        self.stack.addWidget(main)
+        self.setCentralWidget(self.stack)
         self.build_menus()
 
+        self.show_home()
         if path:
             self.open_path(path)
-        else:
-            self.set_project(self.new_from_preset(0), None)
 
     # ------------------------------------------------------------ menus
 
@@ -67,25 +75,29 @@ class MainWindow(QMainWindow):
 
     def build_menus(self):
         mb = self.menuBar()
-        tb = QToolBar("Tools")
+        tb = self.toolbar = QToolBar("Tools")
         tb.setMovable(False)
         self.addToolBar(tb)
         S = QKeySequence.StandardKey
 
         m = mb.addMenu("&File")
-        self.act(m, "New…", self.new_project, S.New)
+        self.act(m, "New… (home screen)", self.show_home, S.New)
         self.act(m, "Open…", self.open_project, S.Open)
-        self.act(m, "Save", self.save, S.Save)
-        self.act(m, "Save as…", self.save_as, S.SaveAs)
+        self.editor_actions = [
+            self.act(m, "Save", self.save, S.Save),
+            self.act(m, "Save as…", self.save_as, S.SaveAs)]
         m.addSeparator()
-        self.act(m, "Export PDF for printing…", self.export_pdf, "Ctrl+P", tb)
-        self.act(m, "Export PNGs (300 DPI)…", self.export_pngs, "Ctrl+Shift+E")
+        self.editor_actions += [
+            self.act(m, "Export PDF for printing…", self.export_pdf, "Ctrl+P", tb),
+            self.act(m, "Export PNGs (300 DPI)…", self.export_pngs, "Ctrl+Shift+E")]
         self.act(m, "Printer test page…", self.export_test)
         m.addSeparator()
         self.act(m, "Quit", self.close, S.Quit)
         tb.addSeparator()
 
+        self.editor_menus = []
         m = mb.addMenu("&Edit")
+        self.editor_menus.append(m)
         self.act(m, "Undo", self.undo, S.Undo)
         self.act(m, "Redo", self.redo, S.Redo)
         m.addSeparator()
@@ -96,6 +108,7 @@ class MainWindow(QMainWindow):
         self.act(m, "Send backward", lambda: self.layer_action("down"), "Ctrl+[")
 
         m = mb.addMenu("&Insert")
+        self.editor_menus.append(m)
         self.act(m, "Image…", self.insert_image, "Ctrl+I", tb)
         self.act(m, "Text", self.insert_text, "Ctrl+T", tb)
         self.act(m, "Spine text", self.insert_spine_text, None, tb)
@@ -103,27 +116,53 @@ class MainWindow(QMainWindow):
         self.act(m, "Background colour", self.insert_background, None, tb)
 
         m = mb.addMenu("&Pieces")
+        self.editor_menus.append(m)
         self.act(m, "Add piece…", self.add_piece)
         self.act(m, "Remove this piece", self.remove_piece)
         self.act(m, "About this piece", self.piece_info)
 
         m = mb.addMenu("&View")
-        self.act(m, "Fit to window", lambda: self.view().fit(), "Ctrl+0")
-        self.act(m, "Show / hide guides", self.toggle_guides, "Ctrl+;")
+        self.editor_actions += [
+            self.act(m, "Fit to window", lambda: self.view().fit(), "Ctrl+0"),
+            self.act(m, "Show / hide guides", self.toggle_guides, "Ctrl+;")]
         m.addSeparator()
         self.act(m, "Help", self.help, S.HelpContents)
 
     # ------------------------------------------------------------ project / tabs
 
-    def new_from_preset(self, i):
-        return Project([self.templates[tid] for tid in PRESETS[i][1]])
+    def show_home(self):
+        self.home.set_can_go_back(self.project is not None)
+        self.stack.setCurrentWidget(self.home)
+        self.set_editing(False)
+        self.setWindowTitle("Case Art")
+
+    def show_editor(self):
+        self.stack.setCurrentIndex(1)
+        self.set_editing(True)
+        self.update_title()
+        if self.tabs.count():
+            self.view().setFocus()
+
+    def set_editing(self, on):
+        self.toolbar.setVisible(on)
+        for a in self.editor_actions:
+            a.setEnabled(on)
+        for m in self.editor_menus:
+            m.menuAction().setEnabled(on)
+            for a in m.actions():
+                a.setEnabled(on)
+
+    def create_project(self, template_ids):
+        if not self.maybe_save():
+            return
+        self.set_project(Project([self.templates[tid] for tid in template_ids]), None)
 
     def set_project(self, project, path):
         self.project, self.path = project, path
         self.history, self.hidx, self.last_key = [project.state()], 0, None
         self.saved_state = project.state()
         self.rebuild_tabs()
-        self.update_title()
+        self.show_editor()
 
     def rebuild_tabs(self, index=0):
         self.tabs.blockSignals(True)
@@ -161,6 +200,8 @@ class MainWindow(QMainWindow):
             self.on_scene_selection()
 
     def update_title(self):
+        if self.project is None:
+            return
         name = Path(self.path).name if self.path else "Untitled"
         mod = " *" if self.project.state() != self.saved_state else ""
         self.setWindowTitle(f"{name}{mod} — Case Art")
@@ -354,8 +395,7 @@ class MainWindow(QMainWindow):
     def drop_files(self, paths, pos):
         projects = [p for p in paths if p.endswith(".caseart")]
         if projects:
-            if self.maybe_save():
-                self.open_path(projects[0])
+            self.open_path(projects[0])
             return
         self.add_image_files(paths, pos)
 
@@ -463,7 +503,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ files
 
     def maybe_save(self):
-        if self.project.state() == self.saved_state:
+        if self.project is None or self.project.state() == self.saved_state:
             return True
         r = QMessageBox.question(self, "Unsaved changes", "Save changes first?",
                                  QMessageBox.StandardButton.Save
@@ -473,30 +513,21 @@ class MainWindow(QMainWindow):
             return self.save()
         return r == QMessageBox.StandardButton.Discard
 
-    def new_project(self):
-        if not self.maybe_save():
-            return
-        names = [p[0] for p in PRESETS]
-        choice, ok = QInputDialog.getItem(self, "New project", "Case and pieces:", names, 0, False)
-        if ok:
-            self.set_project(self.new_from_preset(names.index(choice)), None)
-
     def open_project(self):
-        if not self.maybe_save():
-            return
         path, _ = QFileDialog.getOpenFileName(self, "Open", self.start_dir(), PROJECT_FILTER)
         if path:
             self.open_path(path)
 
     def open_path(self, path):
+        if not self.maybe_save():
+            return
         try:
             project = Project.load(path)
         except Exception as e:
             QMessageBox.critical(self, "Open failed", f"{path}\n\n{e}")
-            if not hasattr(self, "project"):
-                self.set_project(self.new_from_preset(0), None)
             return
         self.set_project(project, path)
+        add_recent(path)
 
     def start_dir(self):
         return str(Path(self.path).parent) if self.path else str(Path.home())
@@ -511,6 +542,7 @@ class MainWindow(QMainWindow):
             return False
         self.saved_state = self.project.state()
         self.update_title()
+        add_recent(self.path)
         return True
 
     def save_as(self):

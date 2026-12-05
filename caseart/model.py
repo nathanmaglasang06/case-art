@@ -279,10 +279,10 @@ class Project:
         return proj
 
 
-def render_piece(p, project, piece, preview=False):
-    """Draw a piece's layers in mm coordinates, clipped to the bleed box."""
+def render_piece(p, project, piece, preview=False, clip=None):
+    """Draw a piece's layers in mm coordinates, clipped to the bleed box (or `clip`)."""
     p.save()
-    p.setClipRect(piece.template.bleed_rect(project.bleed))
+    p.setClipRect(clip if clip is not None else piece.template.bleed_rect(project.bleed))
     for layer in piece.layers:
         if not layer.visible:
             continue

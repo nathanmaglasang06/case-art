@@ -1,3 +1,0 @@
-{"id": "jewel-booklet", "name": "Jewel - booklet outside", "case": "jewel", "width": 240, "height": 120,
- "panels": [{"name": "Back cover", "x": 0, "w": 120}, {"name": "Front cover", "x": 120, "w": 120}],
- "note": "Outside of a 2-panel booklet. Folds in the middle; the front cover is the right half."}

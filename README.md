@@ -8,25 +8,43 @@ A small desktop editor for designing CD jewel case and slim case inserts and pri
 
 Needs Python 3, PyQt6 and Pillow.
 
-## What it does
+## Workflow
 
-- **Pieces**: a project holds the printed pieces for one case (e.g. a front insert plus a back tray card). Each piece has its own tab.
+1. **Home screen**: open a recent project, or start a new one.
+2. **Case**: jewel case or slim case.
+3. **Insert style**: single front insert, 4-page booklet, or a 3- or 4-panel accordion foldout.
+4. **Options**: back tray card with spines (jewel only), and whether to design the inside pages.
+5. **Editor**: each printed piece gets its own tab. File → New takes you back to the home screen.
+
+## Editor
+
 - **Layers**: images, text and rectangles/ellipses, which you can move, resize, rotate and fade, with undo/redo. Images keep their original pixels inside the project file, and brightness, contrast, saturation, black & white and mirroring don't change them.
 - **Guides**: black/white = trim (cut line), red dashed = bleed (art should reach it), blue dotted = safe area (keep text inside), pink dashed = fold. Things snap to all of these; hold Alt to stop snapping.
-- **Export**: a vector PDF on A4 at 100% scale, with crop marks and fold marks, and several pieces per sheet where they fit (e.g. front + tray card on one portrait page; booklets go landscape). Also 300 DPI PNGs and a printer test page with rulers.
+- **Export**: a vector PDF on A4 at 100% scale, with crop marks and fold marks, and several pieces per sheet where they fit. Pieces wider than A4 (accordions) are split at a fold. The left part gets a 7 mm glue tab, and you glue the next part over it. Also 300 DPI PNGs and a printer test page with rulers.
 - **Preflight**: warns about low-DPI images and text outside the safe area before export.
 
 ## Templates
 
-| id | size (mm) | panels |
-|---|---|---|
-| jewel-front | 120 × 120 | front |
-| jewel-booklet / -inside | 240 × 120 | 2 × 120 |
-| jewel-tray | 151 × 118 | 6.5 spine, 138 back, 6.5 spine |
-| slim-front | 120 × 120 | front |
-| slim-folded / -inside | 240 × 120 | 2 × 120 |
+All insert panels are 120 × 120 mm. The jewel tray card is 151 × 118 mm (6.5 mm spine, 138 mm back, 6.5 mm spine).
 
-Measure your own cases. To change a size or add a format, copy a JSON file from `templates/` to `~/.config/case-art/templates/` and edit it. A file with the same `id` replaces the built-in one. Each project stores a copy of its templates, so editing a template doesn't change projects you've already saved.
+| id | size (mm) |
+|---|---|
+| `jewel-front`, `slim-front` | 120 × 120 |
+| `{jewel,slim}-booklet`, `-booklet-inside` | 240 × 120 |
+| `{jewel,slim}-accordion3`, `-accordion3-inside` | 360 × 120 |
+| `{jewel,slim}-accordion4`, `-accordion4-inside` | 480 × 120 |
+| `jewel-tray` | 151 × 118 |
+
+Measure your own cases. To change a size, put a JSON file in `~/.config/case-art/templates/` with the same `id`, for example:
+
+```json
+{"id": "jewel-tray", "name": "Jewel - back tray card", "case": "jewel", "width": 150, "height": 117.5,
+ "panels": [{"name": "Spine", "x": 0, "w": 6.5, "spine": true},
+            {"name": "Back", "x": 6.5, "w": 137},
+            {"name": "Spine", "x": 143.5, "w": 6.5, "spine": true}]}
+```
+
+Each project stores a copy of its templates, so changing a template doesn't affect projects you've already saved.
 
 ## Project file
 

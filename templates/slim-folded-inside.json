@@ -1,3 +1,0 @@
-{"id": "slim-folded-inside", "name": "Slim - folded insert inside", "case": "slim", "width": 240, "height": 120,
- "panels": [{"name": "Inside left", "x": 0, "w": 120}, {"name": "Inside right", "x": 120, "w": 120}],
- "note": "Inside of the folded slim insert. Print on the back of the outside sheet."}

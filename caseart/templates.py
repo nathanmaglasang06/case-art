@@ -5,17 +5,24 @@ from pathlib import Path
 
 from PyQt6.QtCore import QRectF
 
-BUILTIN_DIR = Path(__file__).resolve().parent.parent / "templates"
 USER_DIR = Path.home() / ".config/case-art/templates"
 
-# What "File > New" offers: a name and the pieces it creates.
-PRESETS = [
-    ("Jewel case: front insert + tray card", ["jewel-front", "jewel-tray"]),
-    ("Jewel case: booklet (outside + inside) + tray card",
-     ["jewel-booklet", "jewel-booklet-inside", "jewel-tray"]),
-    ("Slim case: front insert", ["slim-front"]),
-    ("Slim case: folded insert (outside + inside)", ["slim-folded", "slim-folded-inside"]),
-]
+INSERT = 120.0          # jewel and slim cases take the same 120 x 120 mm insert panel
+
+CASES = {
+    "jewel": ("Jewel case", "Standard 10.4 mm case with a back tray card and spines."),
+    "slim": ("Slim case", "5.2 mm case. Front insert only, no tray card or spines."),
+}
+
+# style id: (title, description, panels on the sheet)
+STYLES = {
+    "single": ("Single front insert", "One 120 × 120 mm sheet behind the front lid.", 1),
+    "booklet": ("4-page booklet", "One sheet folded in half: front, back and two inside pages.", 2),
+    "accordion3": ("Accordion foldout, 3 panels", "Zig-zag fold, 6 pages. Printed in two parts "
+                   "on A4 and glued together.", 3),
+    "accordion4": ("Accordion foldout, 4 panels", "Zig-zag fold, 8 pages. Printed in two parts "
+                   "on A4 and glued together.", 4),
+}
 
 
 @dataclass
@@ -73,12 +80,60 @@ class Template:
         return r
 
 
+def _strip(tid, name, case, names, note):
+    panels = [Panel(n, i * INSERT, INSERT) for i, n in enumerate(names)]
+    return Template(tid, name, case, INSERT * len(names), INSERT, panels, note)
+
+
+def builtin_templates():
+    out = []
+    for case, (case_name, _) in CASES.items():
+        short = case_name.split()[0]
+        out.append(_strip(f"{case}-front", f"{short} - front insert", case, ["Front"],
+                          "Single sheet that sits behind the front lid."))
+        out.append(_strip(f"{case}-booklet", f"{short} - booklet outside", case,
+                          ["Back cover", "Front cover"],
+                          "Outside of the booklet. Folds in the middle; the front cover is the "
+                          "right half."))
+        out.append(_strip(f"{case}-booklet-inside", f"{short} - booklet inside", case,
+                          ["Inside left", "Inside right"],
+                          "Inside spread. Print it on the back of the outside sheet."))
+        for n in (3, 4):
+            outside = [f"Outside {n - i}" for i in range(n - 1)] + ["Front cover"]
+            note = ("Zig-zag folded. The front cover is the right-hand panel. Too wide for one "
+                    "A4 sheet, so export splits it at a fold and adds a glue tab. If it binds "
+                    "when folded, make the inner panels 1 mm narrower.")
+            out.append(_strip(f"{case}-accordion{n}", f"{short} - {n}-panel accordion outside",
+                              case, outside, note))
+            out.append(_strip(f"{case}-accordion{n}-inside",
+                              f"{short} - {n}-panel accordion inside", case,
+                              [f"Inside {i + 1}" for i in range(n)],
+                              "Inside of the accordion. Print it on the back of the outside sheet."))
+    out.append(Template(
+        "jewel-tray", "Jewel - back tray card", "jewel", 151, 118,
+        [Panel("Spine", 0, 6.5, True), Panel("Back", 6.5, 138), Panel("Spine", 144.5, 6.5, True)],
+        "Sits under the disc tray; the spines fold at the dashed lines. Some cases want "
+        "150 x 117.5 mm, so measure yours."))
+    return out
+
+
 def load_templates():
     """Built-in templates, overridden or extended by JSON files in ~/.config/case-art/templates."""
-    out = {}
-    for folder in (BUILTIN_DIR, USER_DIR):
-        if folder.is_dir():
-            for f in sorted(folder.glob("*.json")):
-                t = Template.from_dict(json.loads(f.read_text()))
-                out[t.id] = t
+    out = {t.id: t for t in builtin_templates()}
+    if USER_DIR.is_dir():
+        for f in sorted(USER_DIR.glob("*.json")):
+            t = Template.from_dict(json.loads(f.read_text()))
+            out[t.id] = t
     return out
+
+
+def pieces_for(case, style, tray=True, inside=True):
+    """Template ids a new project gets for the choices on the home screen."""
+    ids = {"single": [f"{case}-front"],
+           "booklet": [f"{case}-booklet"] + ([f"{case}-booklet-inside"] if inside else []),
+           }.get(style)
+    if ids is None:                                   # accordion3 / accordion4
+        ids = [f"{case}-{style}"] + ([f"{case}-{style}-inside"] if inside else [])
+    if case == "jewel" and tray:
+        ids.append("jewel-tray")
+    return ids
