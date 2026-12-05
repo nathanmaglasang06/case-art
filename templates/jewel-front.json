@@ -1,0 +1,3 @@
+{"id": "jewel-front", "name": "Jewel - front insert", "case": "jewel", "width": 120, "height": 120,
+ "panels": [{"name": "Front", "x": 0, "w": 120}],
+ "note": "Single sheet that sits behind the front lid."}

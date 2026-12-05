@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+"""Case Art: design and print CD jewel/slim case inserts."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from caseart.app import main  # noqa: E402
+
+main()
