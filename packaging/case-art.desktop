@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Case Art
+GenericName=CD Case Art Editor
+Comment=Design and print CD jewel and slim case inserts
+Exec=@BIN@ %f
+TryExec=@BIN@
+Icon=case-art
+Terminal=false
+Categories=Graphics;Publishing;Qt;
+MimeType=application/x-caseart;
+Keywords=cd;jewel;case;insert;sleeve;album;booklet;tray;print;
+StartupWMClass=case-art

@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, Qt, QTimer, QUrl
-from PyQt6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QKeySequence
+from PyQt6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QIcon, QKeySequence
 from PyQt6.QtWidgets import (
     QApplication, QFileDialog, QInputDialog, QMainWindow, QMessageBox, QSplitter, QTabWidget,
     QLabel, QStackedWidget, QToolBar)
@@ -991,10 +991,42 @@ class MainWindow(QMainWindow):
             e.ignore()
 
 
+USAGE = """usage: case-art [-h] [-v] [PROJECT.caseart]
+
+Design CD jewel and slim case inserts and print them on A4 at true size.
+
+positional arguments:
+  PROJECT.caseart  project to open
+
+options:
+  -h, --help       show this help and exit
+  -v, --version    show the version and exit
+
+See "man case-art" for the full manual."""
+
+
+def app_icon():
+    """The icon from the repo (or an installed copy), else the icon theme's."""
+    svg = Path(__file__).resolve().parent.parent / "assets" / "case-art.svg"
+    if svg.is_file():
+        return QIcon(str(svg))
+    return QIcon.fromTheme("case-art", QIcon.fromTheme("media-optical"))
+
+
 def main():
-    app = QApplication(sys.argv)
+    args = sys.argv[1:]
+    if any(a in ("-h", "--help") for a in args):
+        print(USAGE)
+        return
+    if any(a in ("-v", "--version") for a in args):
+        from . import __version__
+        print(f"Case Art {__version__}")
+        return
+    files = [a for a in args if not a.startswith("-")]
+    app = QApplication(sys.argv[:1])
     app.setApplicationName("Case Art")
     app.setDesktopFileName("case-art")
-    win = MainWindow(sys.argv[1] if len(sys.argv) > 1 else None)
+    app.setWindowIcon(app_icon())
+    win = MainWindow(files[0] if files else None)
     win.show()
     sys.exit(app.exec())

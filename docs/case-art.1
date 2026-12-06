@@ -1,0 +1,168 @@
+'\" t
+.TH CASE-ART 1 "December 2026" "Case Art 1.0.0" "User Commands"
+.SH NAME
+case-art, caseart \- design and print CD jewel and slim case inserts
+.SH SYNOPSIS
+.B case-art
+.RB [ \-h | \-\-help ]
+.RB [ \-v | \-\-version ]
+.RI [ project.caseart ]
+.SH DESCRIPTION
+.B Case Art
+is a desktop editor for CD case artwork: front inserts, 4\-page booklets,
+3\- and 4\-panel accordion foldouts, and jewel case tray cards with spines.
+Everything is laid out in millimetres and exported as a vector PDF on A4 at
+true size, with crop marks and fold marks, ready to print at 100% and cut out.
+.PP
+With no argument it opens on the home screen, where you pick a recent project or
+choose a case (jewel or slim), an insert style and options for a new one.
+Given a
+.I .caseart
+file it opens that project.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Print a short usage message and exit.
+.TP
+.BR \-v ", " \-\-version
+Print the version and exit.
+.SH PIECES AND SIZES
+Every insert panel is 120 \(mu 120 mm. The jewel case tray card is
+151 \(mu 118 mm: a 6.5 mm spine, a 138 mm back and another 6.5 mm spine.
+Booklets, accordions and the tray card also have an
+.I inside
+piece, which is printed on the back of the same sheet.
+.PP
+To change a size (cases vary slightly) put a JSON file with the same
+.B id
+in
+.IR ~/.config/case\-art/templates/ .
+Projects keep their own copy of their templates, so saved projects are not
+affected.
+.SH EDITING
+.TP
+.B Layers
+Images, text, spine text, rectangles and ellipses, background colour and paint
+layers. Each piece (front, booklet inside, tray card, ...) is its own tab.
+.TP
+.B Moving and resizing
+Drag a layer to move it. Its edges and centre snap to the trim, bleed,
+folds, panel edges and safe area; hold
+.B Alt
+to turn snapping off. The eight handles resize it, and the edge you drag snaps the
+same way (hold
+.B Ctrl
+to stop that). Image corners keep their proportions;
+.B Shift
+frees them, and
+.B Alt
+resizes from the centre. The circle above the box rotates it;
+.B Shift
+rotates in 15\(de steps.
+.TP
+.B Cropping
+Double\-click an image or press
+.B C
+and drag the handles;
+.B Esc
+finishes.
+.B Shift+C
+crops the image to a perfect square around its middle.
+.TP
+.B Image adjustments
+Mirror, flip, brightness, contrast, saturation, hue, blur, sharpen, black and
+white, sepia and invert. None of them change the original file.
+.TP
+.B Painting
+Brush and eraser on paint layers, with size, hardness, opacity and colour.
+Strokes are stored as vectors, so they print sharply.
+.TP
+.B Colour picker
+Takes a colour from the artwork for the selected text, shapes or the brush.
+.SH GUIDES
+These are shown on screen only and never printed.
+.TP
+black and white line
+Trim (the cut line).
+.TP
+red dashed
+Bleed. Artwork should reach this line.
+.TP
+blue dotted
+Safe area. Keep text inside it.
+.TP
+pink dashed
+Fold.
+.TP
+orange dashed circles
+On the tray card inside: where the disc, the tray hub and the centre hole sit.
+.SH PRINTING
+.TP
+.B Export PDF for printing
+One side per page, several pieces per A4 sheet where they fit. Pieces wider
+than A4 are split at a fold and get a 7 mm glue tab.
+.TP
+.B Export two\-sided PDF
+Each front page is followed by its back, with every inside piece placed
+behind its outside piece. Print two\-sided and flip on the
+.B long
+edge for portrait files or the
+.B short
+edge for landscape ones; the export message says which.
+.TP
+.B Export PNGs
+One 300 DPI PNG per piece, including the bleed.
+.TP
+.B Printer test page
+Rulers and a 120 mm square, to check your printer prints at 100%.
+.PP
+Always print at 100% or \(lqactual size\(rq, never \(lqfit to page\(rq.
+Before exporting, a preflight check warns about images below 200 DPI and text
+outside the safe area.
+.SH KEYBOARD SHORTCUTS
+.TS
+l l.
+Ctrl+N	New project (home screen)
+Ctrl+O	Open
+Ctrl+S, Ctrl+Shift+S	Save, Save as
+Ctrl+P	Export PDF
+Ctrl+Shift+P	Export two\-sided PDF
+Ctrl+Shift+E	Export PNGs
+Ctrl+Z, Ctrl+Shift+Z	Undo, redo
+Ctrl+V	Paste an image
+Ctrl+D	Duplicate layer
+Delete	Delete layer
+Ctrl+], Ctrl+[	Bring forward, send backward
+Ctrl+I	Insert image
+Ctrl+T	Insert text
+Ctrl+R	Insert rectangle
+V, B, E, I	Move, Brush, Eraser, Picker
+C	Crop the selected image
+Shift+C	Crop the selected image to a square
+Esc	Finish cropping, cancel a colour pick
+[ and ]	Smaller and bigger brush
+Arrow keys	Nudge 0.5 mm (with Shift: 5 mm)
+Ctrl+0	Fit the piece to the window
+Ctrl+;	Show or hide guides
+Scroll	Zoom
+Middle drag, Space+drag	Pan
+F1	Help
+.TE
+.SH FILES
+.TP
+.I *.caseart
+A project: a zip file holding
+.I project.json
+(pieces and layers, in millimetres) and
+.I assets/
+(the original image files).
+.TP
+.I ~/.config/case\-art/templates/*.json
+Custom template sizes.
+.TP
+.I ~/.config/case\-art/recent.json
+Recently opened projects.
+.SH ENVIRONMENT
+Needs Python 3.10 or newer, PyQt6 and Pillow.
+.SH SEE ALSO
+The README in the source folder, with screenshots.
