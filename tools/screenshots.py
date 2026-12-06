@@ -6,7 +6,13 @@ the app off-screen and saves window grabs. Needs pdftoppm (poppler-utils) for th
 print preview image.
 
     python3 tools/screenshots.py
+    python3 tools/screenshots.py --project my.caseart --images ~/art/folder [--sheet 2]
+
+With --project the shots use your own project instead (a temporary copy of it, so the
+file itself is never changed); --images is the folder shown in the image picker and
+--sheet picks which sheet of the two-sided PDF goes in the print preview.
 """
+import argparse
 import math
 import os
 import random
@@ -226,29 +232,65 @@ def shot(widget, name):
     print("  ", name)
 
 
+def tidy(path):
+    """Show a path under the home folder as ~/..."""
+    path, home = str(path), str(Path.home())
+    return "~" + path[len(home):] if path.startswith(home) else path
+
+
+def find_tab(project, *suffixes):
+    """Index of the first piece whose template id ends with one of the suffixes, trying
+    them in order. An "-inside" piece only matches a suffix that asks for one."""
+    for suffix in suffixes:
+        for i, piece in enumerate(project.pieces):
+            tid = piece.template.id
+            if tid.endswith(suffix) and (suffix.endswith("-inside") or not tid.endswith("-inside")):
+                return i
+    return None
+
+
+def demo_assets(tmp):
+    art_dir = tmp / "Artwork"
+    art_dir.mkdir()
+    art = {"sunset": art_dir / "sunset.png", "sunset2": art_dir / "sunset-teal.png",
+           "waves": art_dir / "waves.jpg", "bloom": art_dir / "bloom.png"}
+    synthwave(art["sunset"])
+    synthwave(art["sunset2"], hue=200, seed=5)
+    waves(art["waves"])
+    bloom(art["bloom"])
+    # Extra images for the picker, with staggered dates so "newest first" shows.
+    for i in range(10):
+        f = art_dir / f"{['dusk', 'tide', 'neon', 'haze', 'glow'][i % 5]}-{i + 1:02}.png"
+        (synthwave if i % 3 == 0 else waves if i % 3 == 1 else bloom)(
+            f, size=900, hue=(i * 37) % 360, seed=10 + i)
+    now = time.time()
+    for n, f in enumerate(sorted(art_dir.iterdir())):
+        os.utime(f, (now - n * 3600, now - n * 3600))
+    project_path = tmp / "Night Drive.caseart"
+    build_project(art).save(project_path)
+    return project_path, art_dir, art["sunset"]
+
+
 def main():
+    ap = argparse.ArgumentParser(description="Regenerate the README screenshots.")
+    ap.add_argument("--project", help="use this .caseart project instead of the demo")
+    ap.add_argument("--images", help="folder to show in the image picker")
+    ap.add_argument("--sheet", type=int, default=1,
+                    help="sheet of the two-sided PDF for the print preview (default 1)")
+    args = ap.parse_args()
+
     OUT.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix="case-art-shots-"))
     try:
-        art_dir = tmp / "Artwork"
-        art_dir.mkdir()
-        art = {"sunset": art_dir / "sunset.png", "sunset2": art_dir / "sunset-teal.png",
-               "waves": art_dir / "waves.jpg", "bloom": art_dir / "bloom.png"}
-        synthwave(art["sunset"])
-        synthwave(art["sunset2"], hue=200, seed=5)
-        waves(art["waves"])
-        bloom(art["bloom"])
-        # Extra images for the picker, with staggered dates so "newest first" shows.
-        for i in range(10):
-            f = art_dir / f"{['dusk', 'tide', 'neon', 'haze', 'glow'][i % 5]}-{i + 1:02}.png"
-            (synthwave if i % 3 == 0 else waves if i % 3 == 1 else bloom)(
-                f, size=900, hue=(i * 37) % 360, seed=10 + i)
-        now = time.time()
-        for n, f in enumerate(sorted(art_dir.iterdir())):
-            os.utime(f, (now - n * 3600, now - n * 3600))
-
-        project_path = tmp / "Night Drive.caseart"
-        build_project(art).save(project_path)
+        if args.project:
+            src = Path(args.project).expanduser()
+            project_path = tmp / src.name             # work on a copy; never save the original
+            shutil.copy2(src, project_path)
+            art_dir = Path(args.images).expanduser() if args.images else src.parent
+            pick, art_label = None, None
+        else:
+            project_path, art_dir, pick = demo_assets(tmp)
+            art_label = "~/Pictures/Night Drive"
 
         print("Writing screenshots to", OUT)
         w = A.MainWindow()
@@ -265,45 +307,69 @@ def main():
             # Text is measured when the scenes are built; count that as the saved state.
             w.saved_state = w.project.state()
             w.update_title()
-            w.tabs.setCurrentIndex(tab)
+            w.tabs.setCurrentIndex(tab or 0)
             w.scene().clearSelection()
             pump(0.5)
 
         reopen()
+        pr = w.project
+        main_tab = find_tab(pr, "booklet", "accordion4", "accordion3", "front")
+        main_tab = 0 if main_tab is None else main_tab
 
-        # Booklet outside with the cover image selected (transform box).
-        w.tabs.setCurrentIndex(0)
-        item = w.scene().item_for(w.current_piece().layers[1])
-        item.setSelected(True)
+        # Main piece with its biggest image selected (the topmost one if several tie).
+        reopen(main_tab)
+        layers = w.current_piece().layers
+        images = [l for l in layers if isinstance(l, ImageLayer) and l.visible and not l.locked]
+        if images:
+            cover = max(reversed(images), key=lambda l: round(l.w * l.h))
+            w.scene().item_for(cover).setSelected(True)
         shot(w, "editor.png")
 
-        # Cropping the cover image.
-        L = item.layer
-        L.crop_l, L.crop_r, L.crop_t, L.crop_b = 0.12, 0.05, 0.1, 0.06
-        L.w, L.h = L.w * 0.83, L.h * 0.84
-        L.x += 8
-        L.y += 10
-        item.sync()
-        w.set_crop_mode(L, True)
-        shot(w, "crop.png")
-        w.set_crop_mode(None, False)
-        reopen()
+        # Cropping: an image that's already cropped shows the trimmed part faintly.
+        if images:
+            trim = w.current_piece().template.trim_rect()
+            cropped = [l for l in reversed(images) if l.crop_l + l.crop_r + l.crop_t + l.crop_b > 0.01
+                       and trim.intersects(l.bounds())]
+            L = max(cropped, key=lambda l: round(l.w * l.h)) if cropped else None
+            if L is None:
+                L = cover
+                L.crop_l, L.crop_r, L.crop_t, L.crop_b = 0.12, 0.05, 0.1, 0.06
+                L.w, L.h = L.w * 0.83, L.h * 0.84
+                L.x += 8
+                L.y += 10
+            w.scene().clearSelection()
+            w.scene().item_for(L).setSelected(True)
+            w.scene().item_for(L).sync()
+            w.set_crop_mode(L, True)
+            shot(w, "crop.png")
+            w.set_crop_mode(None, False)
 
         # Tray card with spines, and the inside with the disc guide.
-        w.tabs.setCurrentIndex(2)
-        w.scene().clearSelection()
-        shot(w, "tray.png")
-        w.tabs.setCurrentIndex(3)
-        w.scene().clearSelection()
-        shot(w, "tray-inside.png")
+        for suffix, name in (("tray", "tray.png"), ("tray-inside", "tray-inside.png")):
+            tab = find_tab(pr, suffix)
+            if tab is None:
+                print(f"   (skipped {name}: the project has no {suffix} piece)")
+                continue
+            reopen(tab)
+            shot(w, name)
+
+        # The two-sided export (its numbers go in the notification; a sheet of it is the
+        # print preview below).
+        from caseart.export import export_pdf_duplex
+        pdf = tmp / "preview.pdf"
+        sheets, landscape, backed = export_pdf_duplex(w.project, pdf)
 
         # Notifications, with an unsaved edit so the status badge matches the reminder.
-        reopen()
-        w.current_piece().layers[2].opacity = 0.85
+        # (A layer rename: changes the project without changing what's on screen.)
+        reopen(main_tab)
+        w.current_piece().layers[-1].name += " "
         w.commit()
+        stem = project_path.stem
         w.notifier.notify(
-            "2 sheets (4 pages) saved to Night Drive-two-sided.pdf; 2 pieces with an inside "
-            "on the back.\nPrint two-sided, flip on the SHORT edge, at 100% / “actual size”.",
+            f"{sheets} sheet{'s' * (sheets > 1)} ({2 * sheets} pages) saved to "
+            f"{stem}-two-sided.pdf; {backed} piece{'s' * (backed != 1)} with an inside on the "
+            f"back.\nPrint two-sided, flip on the {'SHORT' if landscape else 'LONG'} edge, "
+            "at 100% / “actual size”.",
             "success", title="Two-sided PDF exported", action=("Open PDF", lambda: None),
             timeout=0, key="export")
         w.notifier.notify("You have unsaved changes: 6 minutes of work so far.", "warning",
@@ -323,22 +389,24 @@ def main():
         while (any(it.icon().cacheKey() == d.loading.cacheKey() for it in d.items.values())
                and time.time() - t0 < 30):
             pump(0.1)
-        d.items[str(art["sunset"])].setSelected(True)
-        d.path_edit.setText("~/Pictures/Night Drive")      # tidier than the temp folder
-        d.places.item(0).setText("Night Drive")
+        if pick is None and d.items:                  # the biggest image in the folder
+            pick = max(d.items, key=lambda f: os.path.getsize(f))
+        if pick is not None:
+            d.items[str(pick)].setSelected(True)
+        d.path_edit.setText(art_label or tidy(art_dir))
+        if art_label:
+            d.places.item(0).setText(Path(art_label).name)
         pump(1.0)
         shot(d, "image-picker.png")
         d.reject()
 
-        # Print preview: the first sheet of the two-sided PDF, front and back.
-        from caseart.export import export_pdf_duplex
-        pdf = tmp / "demo.pdf"
-        export_pdf_duplex(w.project, pdf)
+        # Print preview: one sheet of the two-sided PDF, front and back.
+        sheet = max(1, min(args.sheet, sheets))
         if shutil.which("pdftoppm"):
-            subprocess.run(["pdftoppm", "-r", "70", "-png", "-f", "1", "-l", "2", str(pdf),
-                            str(tmp / "page")], check=True)
-            pages = sorted(tmp.glob("page-*.png"))
-            imgs = [QImage(str(p)) for p in pages]
+            first = 2 * sheet - 1
+            subprocess.run(["pdftoppm", "-r", "70", "-png", "-f", str(first), "-l", str(first + 1),
+                            str(pdf), str(tmp / "page")], check=True)
+            imgs = [QImage(str(f)) for f in sorted(tmp.glob("page-*.png"))]
             gap = 30
             out = QImage(sum(i.width() for i in imgs) + gap * (len(imgs) + 1),
                          max(i.height() for i in imgs) + 2 * gap, QImage.Format.Format_RGB32)
@@ -350,7 +418,7 @@ def main():
                 x += im.width() + gap
             p.end()
             out.save(str(OUT / "print-two-sided.png"))
-            print("   print-two-sided.png")
+            print(f"   print-two-sided.png (sheet {sheet} of {sheets})")
         else:
             print("   (skipped print-two-sided.png: install poppler-utils for pdftoppm)")
         w.saved_state = w.project.state()        # no "save changes?" on close

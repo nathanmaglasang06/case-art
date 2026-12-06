@@ -4,7 +4,7 @@
 
 <p align="center">A desktop editor for designing CD jewel case and slim case inserts and printing them on A4 at true size.</p>
 
-![The editor with a booklet's outside open](docs/screenshots/editor.png)
+![The editor with a 4-panel accordion's outside open](docs/screenshots/editor.png)
 
 Case Art lays everything out in millimetres, matched to real case sizes. You get the trim, bleed, folds and safe area as guides. It exports a vector PDF on A4 with crop marks and fold marks, ready to print at 100% and cut out. It also exports a two-sided PDF that puts each insert's inside on the back of the same sheet.
 
@@ -61,7 +61,7 @@ sudo apt install python3-pyqt6 python3-pil      # Debian/Ubuntu; or: pip install
 
 ```sh
 case-art                     # home screen
-case-art "Night Drive.caseart"
+case-art "Mini Mix.caseart"
 case-art --version
 man case-art
 ```
@@ -151,7 +151,7 @@ The picker:
 
 ## Printing
 
-![The first sheet of a two-sided PDF: the booklet's outside, and its inside on the back](docs/screenshots/print-two-sided.png)
+![A sheet of a two-sided PDF: the first part of an accordion's outside, with its inside panels on the back](docs/screenshots/print-two-sided.png)
 
 | Export | What you get |
 |---|---|
@@ -242,8 +242,14 @@ tools/screenshots.py  regenerates docs/screenshots
 install.sh            installer
 ```
 
-The screenshots come from a demo project with generated artwork. To regenerate them after UI changes:
+The screenshots show a sample project: a Magdalena Bay *mini mix vol. 1* case with a 4-panel accordion and a tray card. To regenerate them after UI changes (this needs `pdftoppm`, from poppler-utils, for the print preview):
 
 ```sh
-python3 tools/screenshots.py      # needs pdftoppm (poppler-utils) for the print preview
+# from your own project (it works on a temporary copy, so your file isn't changed)
+python3 tools/screenshots.py --project my-case.caseart --images ~/art/my-case --sheet 2
+
+# or from a built-in demo project with generated artwork
+python3 tools/screenshots.py
 ```
+
+`--images` is the folder shown in the image picker, and `--sheet` picks which sheet of the two-sided PDF goes in the print preview.
