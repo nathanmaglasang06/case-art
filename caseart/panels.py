@@ -89,24 +89,44 @@ def dspin(value, lo, hi, step, dec, suffix, cb):
     return s
 
 
-class ColorButton(QPushButton):
+class ColorButton(QWidget):
+    """Colour swatch (opens a colour dialog) plus a pipette that takes the colour off the canvas."""
+    picker = None            # set by the main window: picker(callback) starts a canvas pick
+
     def __init__(self, value, cb):
         super().__init__()
         self.cb = cb
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(2)
+        self.btn = QPushButton()
+        self.btn.clicked.connect(self._dialog)
+        self.pip = QToolButton()
+        self.pip.setText("⌖")
+        self.pip.setToolTip("Pick this colour from the canvas (I)")
+        self.pip.clicked.connect(self._canvas)
+        lay.addWidget(self.btn, 1)
+        lay.addWidget(self.pip)
         self.set(value)
-        self.clicked.connect(self._pick)
 
     def set(self, value):
         self.value = value
         fg = "#000" if QColor(value).lightness() > 128 else "#fff"
-        self.setText(value)
-        self.setStyleSheet(f"background:{value}; color:{fg}; padding:3px;")
+        self.btn.setText(value)
+        self.btn.setStyleSheet(f"background:{value}; color:{fg}; padding:3px;")
 
-    def _pick(self):
+    def _choose(self, value):
+        self.set(value)
+        self.cb(value)
+
+    def _dialog(self):
         c = QColorDialog.getColor(QColor(self.value), self, "Colour")
         if c.isValid():
-            self.set(c.name())
-            self.cb(c.name())
+            self._choose(c.name())
+
+    def _canvas(self):
+        if ColorButton.picker:
+            ColorButton.picker(self._choose)
 
 
 class PropertiesPanel(QScrollArea):
@@ -267,6 +287,10 @@ class PropertiesPanel(QScrollArea):
         reset.clicked.connect(lambda: self.win.reset_crop(L))
         row.addWidget(reset)
         g.addLayout(row)
+        square = QPushButton("Crop to square (Shift+C)")
+        square.setToolTip("Trim the longer side equally from both ends so the picture is a perfect square.")
+        square.clicked.connect(lambda: self.win.crop_square(L))
+        g.addWidget(square)
         row = QHBoxLayout()
         for attr, label in (("flip", "Mirror ↔"), ("flip_v", "Flip ↕")):
             c = QCheckBox(label, checked=bool(getattr(L, attr)))
@@ -305,7 +329,7 @@ class PropertiesPanel(QScrollArea):
         f = QFormLayout(box)
         f.addRow("Strokes", QLabel(str(len(L.strokes))))
         f.addRow(QLabel("Use the Brush (B) and Eraser (E) tools to paint on this layer. "
-                        "Alt-click picks a colour."))
+                        "Alt-click or the Picker (I) takes a colour from the canvas."))
         clear = QPushButton("Clear all strokes")
         clear.clicked.connect(lambda: (self._set(strokes=[]), self.refresh_later()))
         f.addRow(clear)

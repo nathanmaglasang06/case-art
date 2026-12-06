@@ -21,15 +21,21 @@ Needs Python 3, PyQt6 and Pillow.
 - **Layers**: images, text, rectangles/ellipses and paint layers, with undo/redo.
 - **Transform box**: drag to move, with snapping to edges, folds and guides (Alt turns snapping off).
   - 8 handles resize the layer. Image corners keep their proportions; Shift frees them, and Alt resizes from the centre.
+  - Resized edges snap to the same edges, folds and guides as moving does (Ctrl turns it off).
   - The circle above the box rotates it; Shift snaps to 15° steps.
   - Arrow keys nudge 0.5 mm (Shift: 5 mm).
 - **Navigation**: scroll to zoom; drag with the middle mouse button or Space to pan.
-- **Image tools**: crop (double-click the image or press C; Esc finishes), mirror/flip, brightness, contrast, saturation, hue, blur, sharpen, black & white, sepia and invert. None of these change the original image file, and you can reset them.
+- **Image tools**: crop (double-click the image or press C; Esc finishes), crop to a perfect square (Shift+C, or the button in the properties panel), mirror/flip, brightness, contrast, saturation, hue, blur, sharpen, black & white, sepia and invert. None of these change the original image file, and you can reset them.
 - **Brushes**: Brush (B) and Eraser (E) paint on paint layers.
   - Settings: size, hardness (soft airbrush up to hard edge), opacity and colour.
   - Alt-click picks a colour; `[` and `]` change the size.
   - If no paint layer is selected, painting creates one. The eraser only affects paint layers.
   - Strokes are saved as vector paths, so they stay sharp when printed.
+- **Colour picker** (I): click anywhere on the artwork to take its colour. Selected text
+  layers get it as their colour, selected shapes as their fill (Shift-click: outline), and
+  it becomes the brush colour. The ⌖ button beside any colour swatch in the properties
+  panel picks a colour for just that setting, then returns to the previous tool.
+  It samples the artwork itself, so guides and handles never get in the way.
 - **Guides**: black/white = trim (cut line), red dashed = bleed (art should reach it), blue dotted = safe area (keep text inside), pink dashed = fold.
 - **Export**: a vector PDF on A4 at 100% scale, with crop marks and fold marks, and several pieces per sheet where they fit. Pieces wider than A4 (accordions) are split at a fold. The left part gets a 7 mm glue tab, and you glue the next part over it. Also 300 DPI PNGs and a printer test page with rulers.
 - **Preflight**: warns about low-DPI images and text outside the safe area before export.

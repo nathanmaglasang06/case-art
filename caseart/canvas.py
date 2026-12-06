@@ -2,10 +2,10 @@
 import math
 
 from PyQt6.QtCore import QPointF, QRect, QRectF, QSize, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QPainter, QPainterPath, QPainterPathStroker, QPen, QTransform
+from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPainterPathStroker, QPen, QTransform
 from PyQt6.QtWidgets import QApplication, QGraphicsItem, QGraphicsScene, QGraphicsView
 
-from .model import DrawLayer, ImageLayer, TextLayer
+from .model import DrawLayer, ImageLayer, TextLayer, render_piece
 
 PASTEBOARD = QColor("#3a3d42")
 DIM = QColor(58, 61, 66, 190)
@@ -13,6 +13,8 @@ ACCENT = QColor("#2d8cff")
 SNAP_PX = 7
 ROT_OFFSET_PX = 28          # rotation handle distance above the box, in screen pixels
 PAINT_TOOLS = ("brush", "eraser")
+CROSS_TOOLS = PAINT_TOOLS + ("picker",)     # tools that take clicks instead of selecting
+SAMPLE_PX_PER_MM = 8
 
 HANDLE_FRAC = {"tl": (0, 0), "t": (.5, 0), "tr": (1, 0), "r": (1, .5),
                "br": (1, 1), "b": (.5, 1), "bl": (0, 1), "l": (0, .5)}
@@ -237,7 +239,10 @@ class LayerItem(QGraphicsItem):
         fx = 0.5 if alt else (1 if "l" in role else 0 if "r" in role else 0.5)
         fy = 0.5 if alt else (1 if "t" in role else 0 if "b" in role else 0.5)
 
+        snap = not (mods & Qt.KeyboardModifier.ControlModifier)    # Ctrl: no snapping
         if self.cropping:
+            if snap:
+                nw, nh = self.snap_size(role, fx, fy, nw, nh, keep=False)
             nw, nh = self.crop_to(role, max(1.0, nw), max(1.0, nh))
         else:
             corner = len(role) == 2
@@ -246,6 +251,8 @@ class LayerItem(QGraphicsItem):
             if keep:
                 s = max(nw / w, nh / h)
                 nw, nh = w * s, h * s
+            if snap:
+                nw, nh = self.snap_size(role, fx, fy, nw, nh, keep)
             nw, nh = max(1.0, nw), max(1.0, nh)
 
         before = self.mapToScene(QPointF(fx * w, fy * h))
@@ -259,6 +266,37 @@ class LayerItem(QGraphicsItem):
         self.sync()
         what = "Crop" if self.cropping else "Size"
         self.scene().status.emit(f"{what} {L.w:.1f} × {L.h:.1f} mm")
+
+    def snap_size(self, role, fx, fy, nw, nh, keep):
+        """Pull the edge being dragged onto a nearby guide, the same targets moving snaps to.
+        (fx, fy) is the fixed anchor as a fraction of the box. Only for unrotated layers."""
+        L, scene = self.layer, self.scene()
+        if not scene or not scene.views() or abs(L.rotation) > 0.01:
+            return nw, nh
+        tol = SNAP_PX / scene.view_scale()
+        xs, ys = scene.snap_targets()
+
+        def fix(size, anchor, f, side, targets):
+            # side +1: far edge (right/bottom) moves; -1: near edge (left/top) moves
+            k = (1 - f) if side > 0 else f
+            edge = anchor + side * k * size
+            d = min((t - edge for t in targets), key=abs, default=None)
+            if d is None or abs(d) > tol:
+                return None
+            return size + side * d / k, abs(d)
+
+        hside = 1 if "r" in role else -1 if "l" in role else 0
+        vside = 1 if "b" in role else -1 if "t" in role else 0
+        sx = fix(nw, L.x + fx * L.w, fx, hside, xs) if hside else None
+        sy = fix(nh, L.y + fy * L.h, fy, vside, ys) if vside and not isinstance(L, TextLayer) else None
+        if keep:
+            # One axis decides; the other follows to keep the proportions.
+            best = min((c for c in ((sx, nw), (sy, nh)) if c[0]), key=lambda c: c[0][1], default=None)
+            if best:
+                s = best[0][0] / best[1]
+                nw, nh = nw * s, nh * s
+            return nw, nh
+        return (sx[0] if sx else nw), (sy[0] if sy else nh)
 
     def crop_to(self, role, nw, nh):
         """Turn a handle drag into new crop fractions; returns the resulting box size."""
@@ -293,6 +331,7 @@ class PieceScene(QGraphicsScene):
         self.show_guides = True
         self.tool = "select"
         self.brush_cursor = None         # (scene pos, radius mm) while a brush tool is active
+        self.pick_cursor = None          # (scene pos, QColor) while the colour picker is active
         self.items_by_id = {}
         self.set_piece(piece)
 
@@ -338,6 +377,23 @@ class PieceScene(QGraphicsScene):
     def bleed_rect(self):
         return self.template.bleed_rect(self.project.bleed)
 
+    def sample(self, pos):
+        """Colour of the artwork at a scene point (paper white under transparent areas),
+        without guides or handles. None outside the bleed box."""
+        if not self.bleed_rect().contains(pos):
+            return None
+        img = QImage(1, 1, QImage.Format.Format_ARGB32)
+        img.fill(QColor("white"))
+        p = QPainter(img)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        p.scale(SAMPLE_PX_PER_MM, SAMPLE_PX_PER_MM)
+        p.translate(-pos.x(), -pos.y())
+        px = 1 / SAMPLE_PX_PER_MM
+        render_piece(p, self.project, self.piece, preview=True,
+                     clip=QRectF(pos.x(), pos.y(), px, px).intersected(self.bleed_rect()))
+        p.end()
+        return img.pixelColor(0, 0)
+
     # -------------------------------------------------------- drawing
 
     def drawBackground(self, p, rect):
@@ -360,6 +416,17 @@ class PieceScene(QGraphicsScene):
             p.drawEllipse(pos, r, r)
             p.setPen(cosmetic("#000000"))
             p.drawEllipse(pos, r, r)
+        if self.pick_cursor:
+            pos, color = self.pick_cursor
+            k = 1 / self.view_scale()               # screen pixels -> mm
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            centre = pos + QPointF(22 * k, -22 * k)
+            p.setPen(cosmetic("#000000", Qt.PenStyle.SolidLine, 1))
+            p.setBrush(color)
+            p.drawEllipse(centre, 14 * k, 14 * k)
+            p.setPen(cosmetic("#ffffff", Qt.PenStyle.SolidLine, 2))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(centre, 15.5 * k, 15.5 * k)
 
     def _guides(self, p):
         t, b, s = self.template, self.project.bleed, self.project.safe
@@ -423,6 +490,7 @@ class PieceView(QGraphicsView):
     paint_move = pyqtSignal(QPointF)
     paint_end = pyqtSignal()
     color_picked = pyqtSignal(QColor)
+    pick_hover = pyqtSignal(object)          # QColor under the picker, or None
 
     def __init__(self, scene):
         super().__init__(scene)
@@ -443,13 +511,15 @@ class PieceView(QGraphicsView):
     def set_tool(self, tool, brush_size):
         self.tool, self.brush_size = tool, brush_size
         self.scene().tool = tool
-        painting = tool in PAINT_TOOLS
-        self.setDragMode(QGraphicsView.DragMode.NoDrag if painting
+        cross = tool in CROSS_TOOLS
+        self.setDragMode(QGraphicsView.DragMode.NoDrag if cross
                          else QGraphicsView.DragMode.RubberBandDrag)
-        self.viewport().setCursor(Qt.CursorShape.CrossCursor if painting
+        self.viewport().setCursor(Qt.CursorShape.CrossCursor if cross
                                   else Qt.CursorShape.ArrowCursor)
-        if not painting:
+        if tool not in PAINT_TOOLS:
             self.scene().brush_cursor = None
+        if tool != "picker":
+            self.scene().pick_cursor = None
         self.scene().refresh_handles()
         self.scene().update()
 
@@ -486,6 +556,10 @@ class PieceView(QGraphicsView):
             self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
             e.accept()
             return
+        if self.tool == "picker" and e.button() == Qt.MouseButton.LeftButton:
+            self.pick_color(e.position())
+            e.accept()
+            return
         if self.tool in PAINT_TOOLS and e.button() == Qt.MouseButton.LeftButton:
             if e.modifiers() & Qt.KeyboardModifier.AltModifier:
                 self.pick_color(e.position())
@@ -504,6 +578,14 @@ class PieceView(QGraphicsView):
             self.verticalScrollBar().setValue(self.verticalScrollBar().value() - round(d.y()))
             e.accept()
             return
+        if self.tool == "picker":
+            pos = self.mapToScene(e.position().toPoint())
+            color = self.scene().sample(pos)
+            self.scene().pick_cursor = (pos, color) if color is not None else None
+            self.scene().update()
+            self.pick_hover.emit(color)
+            e.accept()
+            return
         if self.tool in PAINT_TOOLS:
             self._update_brush_cursor(e.position())
             if self._painting:
@@ -515,7 +597,7 @@ class PieceView(QGraphicsView):
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.MouseButton.MiddleButton and self._pan is not None:
             self._pan = None
-            self.viewport().setCursor(Qt.CursorShape.CrossCursor if self.tool in PAINT_TOOLS
+            self.viewport().setCursor(Qt.CursorShape.CrossCursor if self.tool in CROSS_TOOLS
                                       else Qt.CursorShape.ArrowCursor)
             e.accept()
             return
@@ -528,6 +610,7 @@ class PieceView(QGraphicsView):
 
     def leaveEvent(self, e):
         self.scene().brush_cursor = None
+        self.scene().pick_cursor = None
         self.scene().update()
         super().leaveEvent(e)
 
@@ -537,12 +620,9 @@ class PieceView(QGraphicsView):
             self.scene().update()
 
     def pick_color(self, pos):
-        sc = self.scene()
-        cursor, sc.brush_cursor = sc.brush_cursor, None
-        img = self.viewport().grab(QRect(pos.toPoint(), QSize(1, 1))).toImage()
-        sc.brush_cursor = cursor
-        if not img.isNull():
-            self.color_picked.emit(img.pixelColor(0, 0))
+        color = self.scene().sample(self.mapToScene(pos.toPoint()))
+        if color is not None:
+            self.color_picked.emit(color)
 
     # ---------------------------------------------------------- keys / drops
 
@@ -561,7 +641,7 @@ class PieceView(QGraphicsView):
 
     def keyReleaseEvent(self, e):
         if e.key() == Qt.Key.Key_Space and not e.isAutoRepeat():
-            self.setDragMode(QGraphicsView.DragMode.NoDrag if self.tool in PAINT_TOOLS
+            self.setDragMode(QGraphicsView.DragMode.NoDrag if self.tool in CROSS_TOOLS
                              else QGraphicsView.DragMode.RubberBandDrag)
             return
         super().keyReleaseEvent(e)

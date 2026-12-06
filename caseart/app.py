@@ -28,6 +28,9 @@ class MainWindow(QMainWindow):
         self.project, self.path = None, None
         self.tool = "select"
         self.brush = {"size": 4.0, "hardness": 1.0, "opacity": 1.0, "color": "#000000"}
+        self.pick_target = None          # one-shot pick from a colour swatch: callback(hex)
+        self.pick_return = "select"      # tool to go back to after a one-shot pick
+        ColorButton.picker = self.start_pick
         self._stroke = None
         self.resize(1400, 880)
 
@@ -128,7 +131,7 @@ class MainWindow(QMainWindow):
         group = QActionGroup(self)
         self.tool_actions = {}
         for key, text, sc in (("select", "Move", "V"), ("brush", "Brush", "B"),
-                              ("eraser", "Eraser", "E")):
+                              ("eraser", "Eraser", "E"), ("picker", "Picker", "I")):
             a = self.act(m, f"{text}  ({sc})", lambda _=False, k=key: self.set_tool(k), sc)
             a.setIconText(f"{text}\n{sc}")
             a.setCheckable(True)
@@ -141,7 +144,8 @@ class MainWindow(QMainWindow):
         crop.setIconText("Crop\nC")
         self.tools_bar.addSeparator()
         self.tools_bar.addAction(crop)
-        self.act(m, "Finish crop", lambda: self.set_crop_mode(None, False), "Esc")
+        self.act(m, "Crop selected image to a square  (Shift+C)", self.crop_square_selected, "Shift+C")
+        self.act(m, "Finish crop / cancel pick", self.escape, "Esc")
         m.addSeparator()
         self.act(m, "Smaller brush", lambda: self.brush_size.setValue(self.brush_size.value() / 1.25), "[")
         self.act(m, "Bigger brush", lambda: self.brush_size.setValue(self.brush_size.value() * 1.25), "]")
@@ -155,9 +159,10 @@ class MainWindow(QMainWindow):
         self.brush_hard = dspin(100, 0, 100, 5, 0, " % hard", lambda v: self.set_brush(hardness=v / 100))
         self.brush_op = dspin(100, 1, 100, 5, 0, " % opacity", lambda v: self.set_brush(opacity=v / 100))
         self.brush_color = ColorButton("#000000", lambda c: self.set_brush(color=c))
+        self.brush_color.setFixedWidth(130)
         for wdg in (self.brush_size, self.brush_hard, self.brush_op, self.brush_color):
             bb.addWidget(wdg)
-        bb.addWidget(QLabel("   Alt-click picks a colour · [ ] change size · middle-drag pans"))
+        bb.addWidget(QLabel("   Alt-click or Picker (I) takes a colour · [ ] change size · middle-drag pans"))
 
         m = mb.addMenu("&Pieces")
         self.editor_menus.append(m)
@@ -226,8 +231,8 @@ class MainWindow(QMainWindow):
             view.paint_begin.connect(self.paint_begin)
             view.paint_move.connect(self.paint_move)
             view.paint_end.connect(self.paint_end)
-            view.color_picked.connect(lambda c: (self.brush_color.set(c.name()),
-                                                 self.set_brush(color=c.name())))
+            view.color_picked.connect(self.color_picked)
+            view.pick_hover.connect(self.pick_hover)
             scene.status.connect(lambda m: self.statusBar().showMessage(m))
             view.set_tool(self.tool, self.brush["size"])
             self.tabs.addTab(view, piece.template.name)
@@ -248,6 +253,7 @@ class MainWindow(QMainWindow):
         return next((l for l in self.current_piece().layers if l.id == lid), None)
 
     def on_tab(self, *_):
+        self.cancel_pick()
         self.statusBar().clearMessage()
         if self.tabs.count():
             self.refresh_layers()
@@ -273,6 +279,7 @@ class MainWindow(QMainWindow):
         self.props.set_layer(sel[0] if len(sel) == 1 else None)
 
     def on_list_selection(self, ids):
+        self.cancel_pick()
         scene = self.scene()
         scene.blockSignals(True)
         for item in scene.items_by_id.values():
@@ -660,6 +667,8 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ tools / painting
 
     def set_tool(self, tool):
+        if tool != "picker":
+            self.pick_target = None
         self.tool = tool
         self.tool_actions[tool].setChecked(True)
         self.brush_bar.setVisible(tool != "select")
@@ -668,8 +677,89 @@ class MainWindow(QMainWindow):
         hints = {"select": "Drag to move · handles resize (Shift: free / keep ratio, Alt: from centre) "
                            "· top circle rotates (Shift: 15°) · double-click an image to crop",
                  "brush": "Paint on the selected paint layer (a new one is made if none is selected)",
-                 "eraser": "Erase strokes on the selected (or topmost) paint layer"}
+                 "eraser": "Erase strokes on the selected (or topmost) paint layer",
+                 "picker": "Click a colour on the canvas to give it to the selected layers "
+                           "(text colour, shape fill; Shift: shape outline) and the brush"}
         self.statusBar().showMessage(hints[tool])
+
+    # colour picker
+
+    def start_pick(self, callback):
+        """Take the next canvas click's colour for one colour swatch, then go back."""
+        if self.project is None:
+            return
+        if self.tool != "picker":
+            self.pick_return = self.tool
+        self.set_tool("picker")
+        self.pick_target = callback
+        self.statusBar().showMessage("Click a colour on the canvas · Esc cancels")
+        self.view().setFocus()
+
+    def cancel_pick(self):
+        if self.pick_target is not None:
+            self.pick_target = None
+            self.set_tool(self.pick_return)
+
+    def escape(self):
+        if self.pick_target is not None:
+            self.cancel_pick()
+            self.statusBar().showMessage("Pick cancelled")
+        elif self.tool == "picker":
+            self.set_tool("select")
+        else:
+            self.set_crop_mode(None, False)
+
+    def pick_hover(self, color):
+        if color is None:
+            self.statusBar().clearMessage()
+        else:
+            r, g, b = color.red(), color.green(), color.blue()
+            self.statusBar().showMessage(f"{color.name()}   RGB {r}, {g}, {b}")
+
+    def set_brush_color(self, hexname):
+        self.brush_color.set(hexname)
+        self.set_brush(color=hexname)
+
+    def color_picked(self, color):
+        hexname = color.name()
+        if self.tool != "picker":                       # Alt-click with a brush
+            self.set_brush_color(hexname)
+            self.statusBar().showMessage(f"Brush colour {hexname}")
+            return
+        if self.pick_target is not None:                # a swatch's pipette
+            cb, self.pick_target = self.pick_target, None
+            try:
+                cb(hexname)
+            except RuntimeError:                        # its panel was rebuilt meanwhile
+                pass
+            self.set_tool(self.pick_return)
+            self.statusBar().showMessage(f"Picked {hexname}")
+            self.props.refresh_later()
+            return
+        outline = bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier)
+        changed = 0
+        for layer in self.scene().selected_layers():
+            if isinstance(layer, TextLayer):
+                vals = {"color": hexname}
+            elif isinstance(layer, RectLayer):
+                vals = ({"stroke": hexname, "stroke_w": layer.stroke_w or 0.5} if outline
+                        else {"fill": hexname, "fill_on": True})
+            else:
+                continue
+            for k, v in vals.items():
+                setattr(layer, k, v)
+            item = self.scene().item_for(layer)
+            if item:
+                item.sync()
+            changed += 1
+        self.set_brush_color(hexname)
+        if changed:
+            self.commit()                               # one undo step for all of them
+            self.statusBar().showMessage(
+                f"Set {changed} layer{'s' * (changed > 1)} to {hexname} (and the brush)")
+        else:
+            self.statusBar().showMessage(
+                f"Brush colour {hexname}. Select a text or shape layer to recolour it.")
 
     def set_brush(self, **vals):
         self.brush.update(vals)
@@ -766,13 +856,50 @@ class MainWindow(QMainWindow):
         self.scene().item_for(layer).sync()
         self.commit()
 
+    def crop_square_selected(self):
+        layer = self.selected_image()
+        if layer:
+            self.crop_square(layer)
+        else:
+            self.statusBar().showMessage("Select an image to crop it.", 3000)
+
+    def crop_square(self, layer):
+        """Trim the longer side of what's showing so the image becomes a perfect square,
+        keeping the middle of the picture and the box centre where they are."""
+        if layer.locked:
+            return
+        vw, vh = layer.visible_px(self.project.assets)
+        if vw <= 0 or vh <= 0 or abs(vw - vh) < 0.5:
+            self.statusBar().showMessage("The image is already square.", 3000)
+            return
+        c = layer.transform().map(QPointF(layer.w / 2, layer.h / 2))
+        fw, fh = layer.visible_frac()
+        if vw > vh:
+            cut = fw * (1 - vh / vw) / 2            # source fraction off each side
+            layer.crop_l += cut
+            layer.crop_r += cut
+            side = layer.h                           # keep the height, shrink the width
+        else:
+            cut = fh * (1 - vw / vh) / 2
+            layer.crop_t += cut
+            layer.crop_b += cut
+            side = layer.w
+        layer.w = layer.h = side
+        layer.x, layer.y = c.x() - side / 2, c.y() - side / 2
+        self.scene().item_for(layer).sync()
+        self.commit()
+        self.statusBar().showMessage(f"Cropped to a {side:.1f} mm square.", 3000)
+
     def help(self):
         QMessageBox.information(self, "Case Art", (
             "• Drop images on the canvas, or paste them (Ctrl+V).\n"
             "• Drag to move. Handles resize: corners keep proportions for images (Shift frees them),\n"
-            "  Alt resizes from the centre. Drag the circle above the box to rotate (Shift: 15° steps).\n"
-            "• Double-click an image (or press C) to crop it; Esc finishes.\n"
+            "  Alt resizes from the centre, Ctrl stops edge snapping. Drag the circle above the box to rotate (Shift: 15° steps).\n"
+            "• Double-click an image (or press C) to crop it; Esc finishes. Shift+C crops it to a square.\n"
             "• Brush (B) / Eraser (E) paint on paint layers. Alt-click picks a colour, [ ] resize.\n"
+            "• Picker (I): click a colour on the canvas to give it to the selected text/shapes "
+            "(Shift-click: shape outline) and the brush. The ⌖ button next to any colour "
+            "swatch picks just that colour.\n"
             "• Middle-drag or Space-drag pans; scroll zooms.\n"
             "• Things snap to edges, folds and guides; hold Alt to stop snapping.\n"
             "• Arrow keys nudge 0.5 mm (Shift: 5 mm).\n"
