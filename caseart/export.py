@@ -77,8 +77,8 @@ def _pack(sizes, page_w, page_h):
     return out
 
 
-def _fit_page(slices):
-    for landscape in (False, True):
+def _fit_page(slices, orientations=(False, True)):
+    for landscape in orientations:
         pw, ph = (A4[1], A4[0]) if landscape else A4
         pos = _pack([s.size() for s in slices], pw, ph)
         if pos:
@@ -87,18 +87,21 @@ def _fit_page(slices):
     return None
 
 
-def layout(project, pieces):
+def layout(project, pieces, orientations=(False, True)):
     """Group pieces onto as few A4 pages as possible, keeping their order.
     Returns [(landscape, [(slice, origin_x, origin_y)])]."""
     pages, cur = [], []
     for sl in (s for piece in pieces for s in split(project, piece)):
-        if _fit_page(cur + [sl]):
+        if _fit_page(cur + [sl], orientations):
             cur.append(sl)
             continue
-        pages.append(_fit_page(cur))
+        if not _fit_page([sl], orientations):
+            return None                          # doesn't fit in these orientations at all
+        if cur:
+            pages.append(_fit_page(cur, orientations))
         cur = [sl]
     if cur:
-        pages.append(_fit_page(cur))
+        pages.append(_fit_page(cur, orientations))
     return pages
 
 
@@ -193,6 +196,90 @@ def export_pdf(project, path, pieces=None, marks=True):
     finally:
         p.end()
     return len(pages)
+
+
+# ---------------------------------------------------------------- two-sided
+
+def pair_pieces(pieces):
+    """[(front, back or None)]: each piece with the "-inside" piece printed on its back.
+    A back is only paired if it is the same size as its front."""
+    by_id = {p.template.id: p for p in pieces}
+    backs = {}
+    for p in pieces:
+        b = by_id.get(p.template.id + "-inside")
+        if (b is not None and b is not p and abs(b.template.width - p.template.width) < 0.01
+                and abs(b.template.height - p.template.height) < 0.01):
+            backs[id(p)] = b
+    used = {id(b) for b in backs.values()}
+    return [(p, backs.get(id(p))) for p in pieces if id(p) not in used]
+
+
+def duplex_layout(project, pieces):
+    """Front pages laid out as usual, all in one orientation so a single duplex setting works
+    for the whole file. Returns (landscape, pages, backs) where backs maps a front piece's id
+    to its back piece."""
+    pairs = pair_pieces(pieces)
+    fronts = [f for f, _ in pairs]
+    backs = {id(f): b for f, b in pairs if b is not None}
+    pages = layout(project, fronts, (False,))
+    landscape = pages is None
+    if landscape:
+        pages = layout(project, fronts, (True,))
+    return landscape, pages, backs
+
+
+def _back_items(project, items, backs, page_w):
+    """Where each back slice goes so it lands behind its front after flipping the sheet
+    left to right: mirror the front's box across the page and draw the back unmirrored."""
+    out = []
+    for sl, x, y in items:
+        back = backs.get(id(sl.piece))
+        if back is None:
+            continue
+        W, box = sl.piece.template.width, sl.box
+        # The front shows trim x from box.left() to box.right(); the back is the mirror range.
+        clip = QRectF(W - box.right(), box.top(), box.width(), box.height())
+        out.append((back, page_w - x - W, y, clip))
+    return out
+
+
+def export_pdf_duplex(project, path, pieces=None, marks=True):
+    """Two-sided PDF: every front page is followed by its back. Pieces with an "-inside"
+    partner (booklet, accordion, tray card) get it printed on the reverse. Returns
+    (sheets, landscape, number of pieces printed on a back)."""
+    pieces = pieces or project.pieces
+    landscape, pages, backs = duplex_layout(project, pieces)
+    pw, ph = (A4[1], A4[0]) if landscape else A4
+    edge = "SHORT" if landscape else "LONG"
+    w = _writer(path, Path(path).stem)
+    _set_orientation(w, landscape)
+    p = QPainter(w)
+    try:
+        for n, (_, items) in enumerate(pages):
+            if n:
+                w.newPage()
+            _mm(p, w)
+            for sl, x, y in items:
+                p.save()
+                p.translate(x, y)
+                render_piece(p, project, sl.piece, clip=sl.box)
+                if marks:
+                    draw_marks(p, sl)
+                p.restore()
+            _small_text(p, MARGIN - 4, ph - 4,
+                        f"Sheet {n + 1}/{len(pages)} front.  Print at 100% / actual size, "
+                        f"two-sided, flip on the {edge} edge.")
+            w.newPage()
+            _mm(p, w)
+            for back, x, y, clip in _back_items(project, items, backs, pw):
+                p.save()
+                p.translate(x, y)
+                render_piece(p, project, back, clip=clip)
+                p.restore()
+            _small_text(p, MARGIN - 4, ph - 4, f"Sheet {n + 1}/{len(pages)} back.")
+    finally:
+        p.end()
+    return len(pages), landscape, len(backs)
 
 
 def export_test_page(path):

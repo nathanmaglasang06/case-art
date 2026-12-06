@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import (
     QLabel, QStackedWidget, QToolBar)
 
 from .canvas import PieceScene, PieceView
-from .export import export_pdf, export_png, export_test_page, preflight
+from .export import export_pdf, export_pdf_duplex, export_png, export_test_page, preflight
 from .model import DrawLayer, ImageLayer, Piece, Project, RectLayer, TextLayer
 from .panels import ColorButton, LayersPanel, PropertiesPanel, dspin
 from .home import HomePage, add_recent
@@ -95,6 +95,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         self.editor_actions += [
             self.act(m, "Export PDF for printing…", self.export_pdf, "Ctrl+P", tb),
+            self.act(m, "Export two-sided PDF…", self.export_pdf_duplex, "Ctrl+Shift+P"),
             self.act(m, "Export PNGs (300 DPI)…", self.export_pngs, "Ctrl+Shift+E")]
         self.act(m, "Printer test page…", self.export_test)
         m.addSeparator()
@@ -641,6 +642,39 @@ class MainWindow(QMainWindow):
         box.setText(f"Saved {pages} A4 page{'s' * (pages > 1)}.\n\nPrint at 100% / “actual "
                     "size”; don't use “fit to page”. Cut on the crop marks and score along "
                     "the dashed fold marks.")
+        open_btn = box.addButton("Open PDF", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Close)
+        box.exec()
+        if box.clickedButton() is open_btn:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    def export_pdf_duplex(self):
+        warnings = preflight(self.project)
+        if warnings and QMessageBox.warning(
+                self, "Before printing", "\n\n".join(warnings) + "\n\nExport anyway?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No) \
+                != QMessageBox.StandardButton.Yes:
+            return
+        stem = Path(self.default_out("pdf")).with_suffix("")
+        path, _ = QFileDialog.getSaveFileName(self, "Export two-sided PDF",
+                                              f"{stem}-two-sided.pdf", "PDF (*.pdf)")
+        if not path:
+            return
+        try:
+            sheets, landscape, backed = export_pdf_duplex(self.project, path)
+        except ValueError as e:
+            QMessageBox.critical(self, "Export failed", str(e))
+            return
+        edge = "short edge" if landscape else "long edge"
+        box = QMessageBox(self)
+        box.setWindowTitle("Exported")
+        box.setText(
+            f"Saved {sheets} sheet{'s' * (sheets > 1)} ({2 * sheets} pages, front then back). "
+            f"{backed} piece{'s' * (backed != 1)} {'have' if backed != 1 else 'has'} "
+            "its inside printed on the back.\n\n"
+            f"Print two-sided, flip on the {edge}, at 100% / “actual size” (no “fit to "
+            "page”). Duplex printers can shift the back by a millimetre or so; the bleed "
+            "covers small shifts. Cut on the crop marks on the front.")
         open_btn = box.addButton("Open PDF", QMessageBox.ButtonRole.AcceptRole)
         box.addButton(QMessageBox.StandardButton.Close)
         box.exec()

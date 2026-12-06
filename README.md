@@ -38,6 +38,7 @@ Needs Python 3, PyQt6 and Pillow.
   It samples the artwork itself, so guides and handles never get in the way.
 - **Guides**: black/white = trim (cut line), red dashed = bleed (art should reach it), blue dotted = safe area (keep text inside), pink dashed = fold.
 - **Export**: a vector PDF on A4 at 100% scale, with crop marks and fold marks, and several pieces per sheet where they fit. Pieces wider than A4 (accordions) are split at a fold. The left part gets a 7 mm glue tab, and you glue the next part over it. Also 300 DPI PNGs and a printer test page with rulers.
+- **Two-sided export** (Ctrl+Shift+P): the same layout, with each sheet followed by its back. Booklet, accordion and tray card insides are printed behind their outsides automatically, so you don't have to line them up by hand. Print two-sided, flipping on the long edge (or the short edge if the PDF is landscape, which happens when an accordion part needs it); the export dialog tells you which. Pieces without an inside get a blank back.
 - **Preflight**: warns about low-DPI images and text outside the safe area before export.
 
 ## Templates
