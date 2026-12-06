@@ -6,6 +6,7 @@ from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPainterP
 from PyQt6.QtWidgets import QApplication, QGraphicsItem, QGraphicsScene, QGraphicsView
 
 from .model import DrawLayer, ImageLayer, TextLayer, render_piece
+from .templates import DISC, DISC_HOLE, DISC_HUB, disc_guide
 
 PASTEBOARD = QColor("#3a3d42")
 DIM = QColor(58, 61, 66, 190)
@@ -439,6 +440,18 @@ class PieceScene(QGraphicsScene):
         p.setPen(cosmetic("#d633c9", Qt.PenStyle.DashLine))
         for fx in t.folds:
             p.drawLine(QPointF(fx, -b), QPointF(fx, t.height + b))
+        disc = disc_guide(t)
+        if disc:
+            # Where the CD sits when it's in the tray; only an on-screen guide, never printed.
+            c = QPointF(*disc)
+            p.save()
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            for d in (DISC, DISC_HUB, DISC_HOLE):
+                p.setPen(cosmetic("#ffffff", Qt.PenStyle.SolidLine, 1))
+                p.drawEllipse(c, d / 2, d / 2)
+                p.setPen(cosmetic("#ff8c00", Qt.PenStyle.DashLine, 1))
+                p.drawEllipse(c, d / 2, d / 2)
+            p.restore()
         p.setPen(cosmetic("#ffffff"))          # trim line readable on light and dark art
         p.drawRect(t.trim_rect())
         p.setPen(cosmetic("#111111", Qt.PenStyle.DashLine))

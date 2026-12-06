@@ -36,9 +36,11 @@ Needs Python 3, PyQt6 and Pillow.
   it becomes the brush colour. The ⌖ button beside any colour swatch in the properties
   panel picks a colour for just that setting, then returns to the previous tool.
   It samples the artwork itself, so guides and handles never get in the way.
-- **Guides**: black/white = trim (cut line), red dashed = bleed (art should reach it), blue dotted = safe area (keep text inside), pink dashed = fold.
+- **Guides**: black/white = trim (cut line), red dashed = bleed (art should reach it), blue dotted = safe area (keep text inside), pink dashed = fold, orange dashed circles = where the disc (120 mm), the tray's centre hub and the hole sit, on the tray card inside. Use them to keep important art from being hidden behind the disc. Guides are never printed.
 - **Export**: a vector PDF on A4 at 100% scale, with crop marks and fold marks, and several pieces per sheet where they fit. Pieces wider than A4 (accordions) are split at a fold. The left part gets a 7 mm glue tab, and you glue the next part over it. Also 300 DPI PNGs and a printer test page with rulers.
 - **Two-sided export** (Ctrl+Shift+P): the same layout, with each sheet followed by its back. Booklet, accordion and tray card insides are printed behind their outsides automatically, so you don't have to line them up by hand. Print two-sided, flipping on the long edge (or the short edge if the PDF is landscape, which happens when an accordion part needs it); the export dialog tells you which. Pieces without an inside get a blank back.
+- **Image picker**: Insert → Image opens a picker with thumbnails (loaded in the background, using the desktop's thumbnail cache when it can) and a large preview showing pixel size and how sharp it prints on a 120 mm panel. Sorted newest first by default (or oldest first, or by name), with a name filter, folder shortcuts and multi-select.
+- **Notifications**: saving, opening and exporting show a short message in the bottom-right corner, with a button where there's something to do next (Open PDF, Save as…). The status bar shows whether you have unsaved changes and when you last saved; click it to save. If changes stay unsaved for 5 minutes you get a reminder with a Save now button (every 10 minutes after that). Errors stay until you dismiss them, and hovering over a message keeps it on screen.
 - **Preflight**: warns about low-DPI images and text outside the safe area before export.
 
 ## Templates

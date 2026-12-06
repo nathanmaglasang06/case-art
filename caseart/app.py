@@ -1,5 +1,6 @@
 """Case Art main window."""
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, Qt, QTimer, QUrl
@@ -13,10 +14,14 @@ from .export import export_pdf, export_pdf_duplex, export_png, export_test_page,
 from .model import DrawLayer, ImageLayer, Piece, Project, RectLayer, TextLayer
 from .panels import ColorButton, LayersPanel, PropertiesPanel, dspin
 from .home import HomePage, add_recent
+from .imagepicker import get_images
+from .notify import Notifier, SaveIndicator
 from .templates import load_templates
 
 IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.webp *.tif *.tiff *.bmp *.gif)"
 PROJECT_FILTER = "Case Art project (*.caseart)"
+REMIND_AFTER = 5 * 60       # seconds of unsaved work before the first reminder
+REMIND_EVERY = 10 * 60      # and between reminders after that
 
 
 class MainWindow(QMainWindow):
@@ -62,6 +67,16 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(main)
         self.setCentralWidget(self.stack)
         self.build_menus()
+
+        self.notifier = Notifier(self)
+        self.saved_at = None             # when this session last saved the project
+        self.dirty_since = None          # when the first unsaved change was made
+        self.reminded_at = None
+        self.save_indicator = SaveIndicator(self.save)
+        self.statusBar().addPermanentWidget(self.save_indicator)
+        self.remind_timer = QTimer(self)
+        self.remind_timer.timeout.connect(self.remind_unsaved)
+        self.remind_timer.start(30_000)
 
         self.show_home()
         if path:
@@ -184,11 +199,13 @@ class MainWindow(QMainWindow):
         self.home.set_can_go_back(self.project is not None)
         self.stack.setCurrentWidget(self.home)
         self.set_editing(False)
+        self.save_indicator.hide()
         self.setWindowTitle("Case Art")
 
     def show_editor(self):
         self.stack.setCurrentIndex(1)
         self.set_editing(True)
+        self.save_indicator.show()
         self.update_title()
         if self.tabs.count():
             self.view().setFocus()
@@ -213,6 +230,8 @@ class MainWindow(QMainWindow):
         self.project, self.path = project, path
         self.history, self.hidx, self.last_key = [project.state()], 0, None
         self.saved_state = project.state()
+        self.saved_at = self.dirty_since = self.reminded_at = None
+        self.notifier.dismiss("unsaved")
         self.rebuild_tabs()
         self.show_editor()
 
@@ -264,8 +283,33 @@ class MainWindow(QMainWindow):
         if self.project is None:
             return
         name = Path(self.path).name if self.path else "Untitled"
-        mod = " *" if self.project.state() != self.saved_state else ""
-        self.setWindowTitle(f"{name}{mod} — Case Art")
+        dirty = self.is_dirty()
+        self.setWindowTitle(f"{name}{' *' if dirty else ''} — Case Art")
+        if dirty and self.dirty_since is None:
+            self.dirty_since = datetime.now()
+        elif not dirty:
+            self.dirty_since = self.reminded_at = None
+            self.notifier.dismiss("unsaved")
+        self.save_indicator.set_state(dirty, self.saved_at, bool(self.path))
+
+    def is_dirty(self):
+        return self.project is not None and self.project.state() != self.saved_state
+
+    def remind_unsaved(self):
+        """Nudge with a toast when work has gone unsaved for a while."""
+        if not self.is_dirty() or self.dirty_since is None or self.stack.currentIndex() != 1:
+            return
+        now = datetime.now()
+        if (now - self.dirty_since).total_seconds() < REMIND_AFTER:
+            return
+        if self.reminded_at and (now - self.reminded_at).total_seconds() < REMIND_EVERY:
+            return
+        self.reminded_at = now
+        mins = int((now - self.dirty_since).total_seconds() // 60)
+        what = "This project has never been saved" if not self.path else "You have unsaved changes"
+        self.notifier.notify(f"{what}: {mins} minutes of work so far.", "warning",
+                             title="Don't lose your work", action=("Save now", self.save),
+                             timeout=20000, key="unsaved")
 
     # ------------------------------------------------------------ selection
 
@@ -451,7 +495,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Couldn't add", "\n".join(bad))
 
     def insert_image(self):
-        paths, _ = QFileDialog.getOpenFileNames(self, "Add images", str(Path.home()), IMAGE_FILTER)
+        paths = get_images(self, self.start_dir())
         self.add_image_files(paths)
 
     def drop_files(self, paths, pos):
@@ -586,10 +630,11 @@ class MainWindow(QMainWindow):
         try:
             project = Project.load(path)
         except Exception as e:
-            QMessageBox.critical(self, "Open failed", f"{path}\n\n{e}")
+            self.notifier.notify(f"{Path(path).name}: {e}", "error", title="Couldn't open")
             return
         self.set_project(project, path)
         add_recent(path)
+        self.notifier.notify(f"Opened {Path(path).name}", "info", key="file")
 
     def start_dir(self):
         return str(Path(self.path).parent) if self.path else str(Path.home())
@@ -600,11 +645,14 @@ class MainWindow(QMainWindow):
         try:
             self.project.save(self.path)
         except OSError as e:
-            QMessageBox.critical(self, "Save failed", str(e))
+            self.notifier.notify(str(e), "error", title="Save failed",
+                                 action=("Save as…", self.save_as), key="file")
             return False
         self.saved_state = self.project.state()
+        self.saved_at = datetime.now()
         self.update_title()
         add_recent(self.path)
+        self.notifier.notify(f"Saved {Path(self.path).name}", "success", key="file")
         return True
 
     def save_as(self):
@@ -635,18 +683,14 @@ class MainWindow(QMainWindow):
         try:
             pages = export_pdf(self.project, path)
         except ValueError as e:
-            QMessageBox.critical(self, "Export failed", str(e))
+            self.notifier.notify(str(e), "error", title="Export failed", key="export")
             return
-        box = QMessageBox(self)
-        box.setWindowTitle("Exported")
-        box.setText(f"Saved {pages} A4 page{'s' * (pages > 1)}.\n\nPrint at 100% / “actual "
-                    "size”; don't use “fit to page”. Cut on the crop marks and score along "
-                    "the dashed fold marks.")
-        open_btn = box.addButton("Open PDF", QMessageBox.ButtonRole.AcceptRole)
-        box.addButton(QMessageBox.StandardButton.Close)
-        box.exec()
-        if box.clickedButton() is open_btn:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        self.notifier.notify(
+            f"{pages} A4 page{'s' * (pages > 1)} saved to {Path(path).name}.\n"
+            "Print at 100% / “actual size” (no “fit to page”). Cut on the crop marks and "
+            "score along the dashed fold marks.", "success", title="PDF exported",
+            action=("Open PDF", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(path))),
+            timeout=15000, key="export")
 
     def export_pdf_duplex(self):
         warnings = preflight(self.project)
@@ -663,23 +707,16 @@ class MainWindow(QMainWindow):
         try:
             sheets, landscape, backed = export_pdf_duplex(self.project, path)
         except ValueError as e:
-            QMessageBox.critical(self, "Export failed", str(e))
+            self.notifier.notify(str(e), "error", title="Export failed", key="export")
             return
-        edge = "short edge" if landscape else "long edge"
-        box = QMessageBox(self)
-        box.setWindowTitle("Exported")
-        box.setText(
-            f"Saved {sheets} sheet{'s' * (sheets > 1)} ({2 * sheets} pages, front then back). "
-            f"{backed} piece{'s' * (backed != 1)} {'have' if backed != 1 else 'has'} "
-            "its inside printed on the back.\n\n"
-            f"Print two-sided, flip on the {edge}, at 100% / “actual size” (no “fit to "
-            "page”). Duplex printers can shift the back by a millimetre or so; the bleed "
-            "covers small shifts. Cut on the crop marks on the front.")
-        open_btn = box.addButton("Open PDF", QMessageBox.ButtonRole.AcceptRole)
-        box.addButton(QMessageBox.StandardButton.Close)
-        box.exec()
-        if box.clickedButton() is open_btn:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        edge = "SHORT edge" if landscape else "LONG edge"
+        self.notifier.notify(
+            f"{sheets} sheet{'s' * (sheets > 1)} ({2 * sheets} pages) saved to {Path(path).name}; "
+            f"{backed} piece{'s' * (backed != 1)} with an inside on the back.\n"
+            f"Print two-sided, flip on the {edge}, at 100% / “actual size”. "
+            "Cut on the crop marks on the front.", "success", title="Two-sided PDF exported",
+            action=("Open PDF", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(path))),
+            timeout=20000, key="export")
 
     def export_pngs(self):
         folder = QFileDialog.getExistingDirectory(self, "Export PNGs to folder", self.start_dir())
@@ -688,8 +725,12 @@ class MainWindow(QMainWindow):
         stem = Path(self.path).stem if self.path else "case-art"
         for piece in self.project.pieces:
             export_png(self.project, piece, Path(folder) / f"{stem}-{piece.template.id}.png")
-        QMessageBox.information(self, "Exported", f"{len(self.project.pieces)} PNG(s) "
-                                f"saved to {folder} at 300 DPI, including bleed.")
+        n = len(self.project.pieces)
+        self.notifier.notify(
+            f"{n} PNG{'s' * (n != 1)} saved at 300 DPI, including bleed.", "success",
+            title="PNGs exported",
+            action=("Open folder", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(folder))),
+            key="export")
 
     def export_test(self):
         path, _ = QFileDialog.getSaveFileName(self, "Printer test page",
@@ -939,7 +980,8 @@ class MainWindow(QMainWindow):
             "• Arrow keys nudge 0.5 mm (Shift: 5 mm).\n"
             "• 'Cover + bleed' fills a panel edge to edge, including the bleed.\n\n"
             "Guides: black = trim (cut) line, red dashed = bleed (art must reach it),\n"
-            "blue dotted = safe area (keep text inside), pink dashed = fold.\n\n"
+            "blue dotted = safe area (keep text inside), pink dashed = fold,\n"
+            "orange dashed circles (tray card inside) = where the disc and tray hub sit.\n\n"
             "Custom templates: put JSON files in ~/.config/case-art/templates/"))
 
     def closeEvent(self, e):

@@ -80,6 +80,21 @@ class Template:
         return r
 
 
+DISC = 120.0            # CD diameter
+DISC_HUB = 33.0         # the tray's centre rosette / the disc's clamping ring
+DISC_HOLE = 15.0        # centre hole
+
+
+def disc_guide(template):
+    """(centre x, centre y) of where the disc sits over a tray card inside, or None.
+    The disc is centred on the visible (non-spine) panel."""
+    if not template.id.endswith("tray-inside"):
+        return None
+    main = [p for p in template.panels if not p.spine] or template.panels
+    panel = max(main, key=lambda p: p.w)
+    return panel.x + panel.w / 2, template.height / 2
+
+
 def _strip(tid, name, case, names, note):
     panels = [Panel(n, i * INSERT, INSERT) for i, n in enumerate(names)]
     return Template(tid, name, case, INSERT * len(names), INSERT, panels, note)
